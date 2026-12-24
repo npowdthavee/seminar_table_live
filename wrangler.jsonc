@@ -5,5 +5,6 @@
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
   // Test copies that Cloudflare builds for pull requests. They keep their own rooms, apart from the live app.
-  "previews": { "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] } }
+  // Their password is "preview", so past classes can be tried there. The live app's password is a Secret set in Cloudflare.
+  "previews": { "vars": { "HOST_PASSWORD": "preview" }, "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] } }
 }

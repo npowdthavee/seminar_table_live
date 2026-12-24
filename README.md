@@ -15,9 +15,13 @@ Never put the password in this repository. After setup, each change saved to the
 
 The instructor's screen has a Good point button for the person speaking and the one who spoke before. Each turn can be marked once, and tapping again removes the mark. The totals appear only in the results you copy or download.
 
+## Past classes
+
+Every room is saved as it happens, with nothing to press. The Past classes button on the start page, or `/past`, asks for `HOST_PASSWORD` and lists each class with its date. From there you can download its CSV, open it or delete it. The list stays shut if no `HOST_PASSWORD` is set.
+
 ## Student data
 
-Names, talk times and good points are stored in the room's own database on Cloudflare. Each room deletes itself seven days after it is opened. Change `KEEP_DAYS` at the top of `src/index.js` for a different period. Download the CSV before then.
+Names, talk times and good points are stored in the room's own database on Cloudflare. Each room deletes itself a year after it is opened. For a different period, change `KEEP_DAYS` at the top of `src/index.js` and the places in that file that tell people "a year". Rooms opened while the period was seven days still delete themselves after seven days.
 
 ## Files
 

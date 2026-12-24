@@ -4,7 +4,7 @@
 // Add a secret called HOST_PASSWORD in the Cloudflare dashboard so only you can open rooms.
 import { DurableObject } from "cloudflare:workers";
 
-const KEEP_DAYS = 7;
+const KEEP_DAYS = 365;
 const json = (o, status = 200) => Response.json(o, { status, headers: { "cache-control": "no-store" } });
 const secret = () => crypto.randomUUID().replaceAll("-", "");
 const newCode = () => [...crypto.getRandomValues(new Uint8Array(5))].map((b) => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[b % 31]).join("");
@@ -23,17 +23,26 @@ export class Room extends DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
   async save() { await this.ctx.storage.put("room", this.r); this.tell(); }
-  async alarm() {
+  async alarm() { await this.wipe(); }
+  async wipe() {
     for (const w of this.ctx.getWebSockets()) w.close(4404, "expired");
     this.r = null; await this.ctx.storage.deleteAll();
   }
   async open(title) {
     if (this.r) return null;
-    this.r = { title, host: secret(), people: [], log: [], cur: null, line: [], ended: false };
+    this.r = { title, host: secret(), people: [], log: [], cur: null, line: [], ended: false, opened: Date.now() };
     await this.ctx.storage.put("room", this.r);
     await this.ctx.storage.setAlarm(Date.now() + KEEP_DAYS * 864e5);
     return { key: this.r.host };
   }
+  // For the list of past classes. Both return null once the room has deleted itself.
+  async brief() { const r = this.r; return r && { title: r.title, key: r.host, opened: r.opened, ended: r.ended, people: r.people.filter((p) => !p.x).length, turns: r.log.length }; }
+  async results() { return this.r && this.view({ host: true }); }
+  // One extra object, named "past", holds no room of its own. It only remembers the codes of the rooms that were opened.
+  async remember(code) { await this.ctx.storage.put("code:" + code, 1); }
+  async forget(codes) { for (const c of codes) await this.ctx.storage.delete("code:" + c); }
+  async codes() { return [...(await this.ctx.storage.list({ prefix: "code:" })).keys()].map((k) => k.slice(5)); }
+
   async peek() { return this.r ? { title: this.r.title } : bad(404, "There is no seminar with that code"); }
   async join(name) {
     const r = this.r, n = text(name, 40), key = secret();
@@ -58,7 +67,7 @@ export class Room extends DurableObject {
   view(w) {
     const r = this.r, o = { now: Date.now(), title: r.title, cur: r.cur && { p: r.cur.p, at: r.cur.at }, line: r.line, ended: r.ended,
       people: r.people.map((p) => w.host ? { n: p.n, x: !!p.x, free: !p.k } : { n: p.n }) };
-    if (w.host) { o.log = r.log; o.cur = r.cur; } // only the instructor sees good points
+    if (w.host) { o.log = r.log; o.cur = r.cur; o.opened = r.opened; } // only the instructor sees good points
     else { const m = r.log.filter((g) => g[0] === w.i); o.me = w.i; o.my = { t: m.length, d: m.reduce((a, g) => a + g[2], 0) }; }
     return o;
   }
@@ -130,7 +139,22 @@ export default {
         if (env.HOST_PASSWORD && b.pass !== env.HOST_PASSWORD) return json({ error: b.pass ? "That password is not right" : "Enter the instructor password" }, 401);
         const title = text(b.title, 120);
         if (!title) return json({ error: "Add a title" }, 400);
-        for (;;) { const code = newCode(), o = await room(code).open(title); if (o) return json({ code, key: o.key }); }
+        for (;;) { const code = newCode(), o = await room(code).open(title); if (o) { await room("past").remember(code); return json({ code, key: o.key }); } }
+      }
+      if (f === "past" || f === "results" || f === "delete") {
+        // These show every class at once, so unlike opening a room they stay shut until a password is set.
+        if (!env.HOST_PASSWORD) return json({ error: "Add HOST_PASSWORD in Cloudflare to use past classes" }, 403);
+        if (b.pass !== env.HOST_PASSWORD) return json({ error: "That password is not right" }, 401);
+        if (f === "past") {
+          const codes = await room("past").codes(), all = await Promise.all(codes.map(async (code) => ({ code, ...(await room(code).brief()) })));
+          const lost = all.filter((o) => !o.key).map((o) => o.code);
+          if (lost.length) await room("past").forget(lost);
+          return json({ classes: all.filter((o) => o.key).sort((a, b) => b.opened - a.opened) });
+        }
+        if (!valid(c)) return json({ error: "That class is no longer saved" }, 404);
+        if (f === "delete") { await room(c).wipe(); await room("past").forget([c]); return json({}); }
+        const o = await room(c).results();
+        return o ? json(o) : json({ error: "That class is no longer saved" }, 404);
       }
       if (f !== "peek" && f !== "join") return json({ error: "Not found" }, 404);
       if (!valid(c)) return json({ error: "There is no seminar with that code" }, 404);
@@ -159,6 +183,7 @@ label{display:block;font-weight:500}:focus-visible{outline:3px solid var(--ink);
 .head{padding:clamp(28px,7vh,72px) 20px 28px;text-align:center;max-width:640px;margin:auto}.head p{margin-top:10px;font-size:19px}.faces{display:flex;justify-content:center;margin-bottom:20px}.faces svg{margin:0 -5px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;max-width:820px;margin:auto;padding:0 16px 40px;align-items:start}.cards.one{max-width:440px}
 .card{background:var(--tint);border-radius:28px;padding:24px;display:grid;gap:16px}.card .plain{background:#fff}
+.past{max-width:820px;margin:auto;padding:0 16px 40px;display:grid;gap:12px}.past .card{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px 20px;padding:18px 24px}.past h2{font-size:22px}.past button,.past a{background:#fff}.past a,a.plain{font-weight:500;line-height:1.2;color:inherit;text-decoration:none;min-height:44px;padding:12px 18px;border-radius:99px;text-align:center}a.plain{background:#fff}@media(max-width:640px){.past .card{grid-template-columns:minmax(0,1fr)}}
 /* student */
 .me{min-height:100dvh;display:flex;flex-direction:column;align-items:center;padding:28px 20px max(24px,env(safe-area-inset-bottom));text-align:center;gap:6px;position:relative;overflow:hidden}.me h1{font-size:26px}.me>p{font-size:19px}.me>*{position:relative}
 #tap{flex:1;width:100%;min-height:330px;padding:12px;border-radius:32px;background:none;display:grid;place-content:center;justify-items:center;font-weight:600;font-size:clamp(48px,16vw,66px);line-height:1;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}.me:not(.on) #tap{background:var(--blend);margin:14px 0}.me.wait #tap,.me.done #tap{background:var(--tint)}#tap:disabled{opacity:1}#tap:active svg{transform:scale(.94)}#tap:focus-visible{outline-color:currentColor;outline-offset:-4px}
@@ -216,11 +241,19 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)ping()});a
 function act(a,i){if(ws?.readyState===1){msg='';ws.send(JSON.stringify({act:a,i}))}else{msg='Not connected yet. Try again in a moment.';draw()}}
 const gone=m=>{app.innerHTML='<div class="head"><h1>'+E(m)+'</h1></div><div class="cards one"><button class="go" onclick="location.href=\\'/\\'">Go to the start page</button></div>'};
 
-function home(){app.innerHTML='<div class="head">'+faces+'<h1>Seminar Table</h1><p>Tap in when you speak. Tap out when you finish.</p></div><div class="cards"><form class="card" id="j"><h2>Join a seminar</h2><label>Class code<input id="c" required maxlength="5" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase"></label><button class="go">Continue</button></form><form class="card" id="n"><h2>Run a seminar</h2><label>Seminar title<input id="t" required maxlength="120"></label><label id="pl" hidden>Instructor password<input id="p" type="password" autocomplete="current-password"></label><button class="plain">Open the room</button><p class="err" id="er" role="alert"></p></form></div>';
+function home(){app.innerHTML='<div class="head">'+faces+'<h1>Seminar Table</h1><p>Tap in when you speak. Tap out when you finish.</p></div><div class="cards"><form class="card" id="j"><h2>Join a seminar</h2><label>Class code<input id="c" required maxlength="5" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase"></label><button class="go">Continue</button></form><form class="card" id="n"><h2>Run a seminar</h2><label>Seminar title<input id="t" required maxlength="120"></label><label id="pl" hidden>Instructor password<input id="p" type="password" autocomplete="current-password"></label><button class="plain">Open the room</button><a class="plain" href="/past">Past classes</a><p class="err" id="er" role="alert"></p></form></div>';
   $('#j').onsubmit=e=>{e.preventDefault();location.href='/'+encodeURIComponent($('#c').value.trim().toUpperCase())};
   $('#n').onsubmit=async e=>{e.preventDefault();try{const r=await api('new',{title:$('#t').value,pass:$('#p').value});set('h-'+r.code,r.key);location.href='/'+r.code+'/host'}catch(x){if(x.status===401)$('#pl').hidden=false;$('#er').textContent=x.message}}}
+// Every class the instructor has opened. The password stays in this page only and is asked for again next time.
+function past(){app.innerHTML='<div class="head"><h1>Past classes</h1><p>Every class is saved here as it happens. Each one is deleted a year after it opens.</p></div><div class="cards one"><form class="card" id="f"><label>Instructor password<input id="p" type="password" required autocomplete="current-password" autofocus></label><button class="go">Show my classes</button><p class="err" id="er" role="alert"></p></form></div>';
+  $('#f').onsubmit=async e=>{e.preventDefault();const pass=$('#p').value;try{list((await api('past',{pass})).classes,pass)}catch(x){$('#er').textContent=x.message}}}
+function list(all,pass){const many=(n,w)=>n+' '+w+(n===1?'':'s'),when=t=>new Date(t).toLocaleString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  app.innerHTML='<div class="head"><h1>Past classes</h1><p>'+(all.length?'Newest first. Each one is deleted a year after it opens.':'No classes saved yet. Each class you open will appear here.')+'</p></div><div class="past"><p class="err" id="er" role="alert"></p>'+all.map((o,k)=>'<div class="card"><div><h2>'+E(o.title)+'</h2><span class="soft">'+when(o.opened)+', '+many(o.people,'student')+', '+many(o.turns,'turn')+(o.ended?'':', not finished')+'</span></div><div class="row"><button data-k="'+k+'" data-d="csv">Download CSV</button><a href="/'+o.code+'/host#k'+o.key+'" target="_blank">Open</a><button data-k="'+k+'" data-d="del">Delete</button></div></div>').join('')+'</div>';
+  $('.past').onclick=async e=>{const b=e.target.closest('[data-d]');if(!b)return;const o=all[b.dataset.k];$('#er').textContent='';
+    if(b.dataset.d==='del'&&!b.dataset.sure){b.dataset.sure=1;b.textContent='Delete for good?';setTimeout(()=>{delete b.dataset.sure;b.textContent='Delete'},5000);return}
+    b.disabled=true;try{if(b.dataset.d==='csv')download(await api('results',{pass,code:o.code}),o.code,o.opened);else{await api('delete',{pass,code:o.code});set('h-'+o.code,null);b.closest('.card').remove()}}catch(x){$('#er').textContent=x.message}b.disabled=false}}
 async function join(){let r;try{r=await api('peek',{code})}catch(e){gone(e.message);return}
-  app.innerHTML='<div class="head">'+faces+'<h1>'+E(r.title)+'</h1><p>Your class will see your name. How long and how often you speak, and good points your instructor marks, are recorded for your instructor.</p></div><div class="cards one"><form class="card" id="j"><label>Your name<input id="nm" required maxlength="40" autocomplete="name" autofocus></label><button class="go">Join the table</button><p class="err" id="er" role="alert"></p></form></div>';
+  app.innerHTML='<div class="head">'+faces+'<h1>'+E(r.title)+'</h1><p>Your class will see your name. How long and how often you speak, and good points your instructor marks, are recorded for your instructor and kept for up to a year.</p></div><div class="cards one"><form class="card" id="j"><label>Your name<input id="nm" required maxlength="40" autocomplete="name" autofocus></label><button class="go">Join the table</button><p class="err" id="er" role="alert"></p></form></div>';
   $('#j').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const r=await api('join',{code,name:$('#nm').value});key=r.key;set('s-'+code,key);S=null;poll()}catch(x){$('#er').textContent=x.message;b.disabled=false}}}
 
 function draw(){if(!S)return;host?drawHost():drawMe()}
@@ -231,7 +264,7 @@ function drawMe(){const on=S.cur?.p===S.me,q=S.line.indexOf(S.me);
   $('#dg').hidden=!on;t.innerHTML='<i class="pet">'+face(S.me,200,on)+(on?dog:'')+'</i>'+(S.ended?'Finished':on?'<time id="clk"></time><span class="out">Tap out</span>':q>=0?(q?'In line':'You are next')+'<small>'+(q?q+' ahead of you. ':'')+'Tap to leave the line</small>':S.cur?'Tap in<small>Joins the line to speak</small>':'Tap in<small>Starts your turn</small>');
   $('#mine').textContent=S.people[S.me].n+', '+(S.my.t===1?'1 turn':S.my.t+' turns')+', '+clock(S.my.d);
   $('#ms').textContent=lost>1?'Connection lost. Trying again.':msg;tick()}
-function sums(){const o=S.people.map(()=>({t:0,d:0,g:0}));for(const[p,,d,g]of S.log){o[p].t++;o[p].d+=d;if(g)o[p].g++}return o}
+function sums(s=S){const o=s.people.map(()=>({t:0,d:0,g:0}));for(const[p,,d,g]of s.log){o[p].t++;o[p].d+=d;if(g)o[p].g++}return o}
 // Buttons for the person speaking and the one before, since the next in line starts straight away. No totals here, as this screen is projected.
 const good=()=>{const l=S.log[S.log.length-1],b=(p,at,g)=>'<button class="gp" data-a="good" data-i="'+at+'" aria-pressed="'+!!g+'">'+(g?'✓ ':'')+'Good point, '+E(S.people[p].n)+'</button>';return(S.cur?b(S.cur.p,S.cur.at,S.cur.g):'')+(l?b(l[0],l[1],l[3]):'')};
 const gini=a=>{const n=a.length,t=a.reduce((x,y)=>x+y,0);if(!n||!t)return null;return[...a].sort((x,y)=>x-y).reduce((x,v,i)=>x+(2*(i+1)-n-1)*v,0)/(n*t)};
@@ -257,7 +290,7 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
     $('.code').textContent=code;$('#url').textContent=location.host+'/'+code;
     const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';s.onload=()=>{const q=qrcode(0,'M');q.addData(location.origin+'/'+code);q.make();$('#qr').innerHTML=q.createSvgTag({cellSize:4,margin:0,scalable:true})};s.onerror=()=>$('#qr').hidden=true;document.head.append(s);
     $('#b-st').onclick=()=>{stats=!stats;draw()};$('#b-un').onclick=()=>act('undo');$('#b-end').onclick=()=>act(S.ended?'reopen':'end');
-    $('#b-dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\\ufeff'+table(',')],{type:'text/csv'}));a.download='Seminar '+code+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+    $('#b-dl').onclick=()=>download(S,code,S.opened);
     $('#b-csv').onclick=e=>navigator.clipboard.writeText(table('\\t')).then(()=>{e.target.textContent='Copied';setTimeout(()=>e.target.textContent='Copy results',1500)}).catch(()=>{msg='Copying was blocked. Use Download CSV.';draw()});
     app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const i=+b.dataset.i;if(b.dataset.a==='seat')act(S.cur?.p===i||S.line.includes(i)?'out':'now',i);else if(b.dataset.a==='link')navigator.clipboard.writeText(location.origin+'/'+code+'/host#k'+key).then(()=>b.textContent='Copied. Keep it private.').catch(()=>{});else act(b.dataset.a,i)});
     addEventListener('resize',draw)}
@@ -281,9 +314,12 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
   $('#nx').innerHTML='<h2>In line</h2>'+(S.line.length?'<div class="ln">'+S.line.map((i,k)=>'<span>'+(k+1)+face(i,40)+E(S.people[i].n)+'</span>').join('')+'</div>':'<span class="soft">Nobody is waiting.</span>')+(S.cur?'<button class="go" data-a="out" data-i="'+S.cur.p+'">End this turn</button>':'')+good();
   const quiet=all.filter(i=>!su[i].t&&S.cur?.p!==i),G=gini(all.map(i=>su[i].d)),mx=Math.max(1,...su.map(s=>s.d));
   $('#st').innerHTML=!stats?'':'<div class="box"><h2>'+(n-quiet.length)+' of '+n+' have spoken</h2><span>Talk-time Gini '+(G===null?'not available yet':G.toFixed(2)+', where 0 is even')+'</span>'+(quiet.length?'<span><b>Not heard yet.</b> '+E(quiet.map(i=>S.people[i].n).join(', '))+'</span>':'')+'</div><div class="box" style="gap:4px"><h2 style="margin-bottom:6px">Talk time</h2>'+[...all].sort((a,b)=>su[b].d-su[a].d).map(i=>'<div class="bar">'+face(i,30)+'<span>'+E(S.people[i].n)+'</span><div><i style="width:'+su[i].d/mx*100+'%;background:'+col(i)+'"></i></div><span>'+clock(su[i].d)+'</span></div>').join('')+'</div><div class="box ppl"><h2>Manage people</h2><span class="soft">Use Let back in if someone changes phone or clears their browser. They then rejoin with the same name.</span>'+all.map(i=>'<div><div>'+E(S.people[i].n)+'</div><div class="row" style="gap:6px"><button data-a="free" data-i="'+i+'" '+(S.people[i].free?'disabled':'')+'>'+(S.people[i].free?'Waiting for them':'Let back in')+'</button><button data-a="hide" data-i="'+i+'">Remove</button></div></div>').join('')+'<button data-a="link">Copy instructor link</button></div>';tick()}
-const table=d=>{const su=sums(),q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\\-@\\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\\t\\n]/g,' ')};return[['Student','Turns','Seconds','Good points'],...S.people.map((p,i)=>[p.n,su[i].t,su[i].d,su[i].g]).filter((r,i)=>!S.people[i].x||r[1])].map(r=>r.map(q).join(d)).join('\\r\\n')};
+const table=(d,s=S)=>{const su=sums(s),q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\\-@\\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\\t\\n]/g,' ')};return[['Student','Turns','Seconds','Good points'],...s.people.map((p,i)=>[p.n,su[i].t,su[i].d,su[i].g]).filter((r,i)=>!s.people[i].x||r[1])].map(r=>r.map(q).join(d)).join('\\r\\n')};
+// The file is named after the class's date and title, so several classes on one day stay apart.
+function download(s,c,at){const t=at?new Date(at):null,day=t?[t.getFullYear(),t.getMonth()+1,t.getDate()].map(n=>String(n).padStart(2,'0')).join('-')+' ':'',a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\\ufeff'+table(',',s)],{type:'text/csv'}));a.download=day+s.title.replace(/[^\\p{L}\\p{N} _-]+/gu,' ').replace(/ +/g,' ').trim()+' '+c+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 function tick(){const c=$('#clk');if(c&&S?.cur)c.textContent=clock((Date.now()+off-S.cur.at)/1000)}setInterval(tick,500);
-if(!code)home();else if(host){key?poll():gone('This device cannot run that seminar')}else key?poll():join();
+if(!code)home();else if(code==='PAST')past();else if(host){key?poll():gone('This device cannot run that seminar')}else key?poll():join();
 }
 </script></body></html>
 `;
