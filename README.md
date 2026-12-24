@@ -13,7 +13,7 @@ Never put the password in this repository. After setup, each change saved to the
 
 ## Attendance
 
-Select Attendance on the room screen to open a separate page for the instructor, and add that week's class list there. NTU's class attendance `.xls` works as downloaded, and so do `.xlsx`, CSV and pasted names. The page shows who has not joined, asks about typed names it cannot match with confidence, and adds attendance to the CSV. Keep this page off the projector.
+Select Attendance on the room screen to open a separate page for the instructor, and add your class list there. New rooms use the same list until you change it. NTU's class attendance `.xls` works as downloaded, and so do `.xlsx`, CSV and pasted names. The page shows who has not joined, asks about typed names it cannot match with confidence, and adds attendance to the CSV. Keep this page off the projector.
 
 The file is read on the instructor's device. Only the names are sent, and only the instructor's link can read them.
 
@@ -22,7 +22,7 @@ The file is read on the instructor's device. Only the names are sent, and only t
 Never put a real class list in this repository.
 
 
-Names, the class list and talk times are stored in the room's own database on Cloudflare. Each room deletes itself seven days after it is opened. Change `KEEP_DAYS` at the top of `src/index.js` for a different period. Download the CSV before then.
+Names, the class list and talk times are stored in the room's own database on Cloudflare. Each room deletes itself seven days after it is opened. The class list is also saved on its own, with names only, so later rooms can use it. It stays until you select Change list, then Delete the saved list, and rooms already open keep their copy until they expire. It is saved only when `HOST_PASSWORD` is set, and anyone with that password can see it. Change `KEEP_DAYS` at the top of `src/index.js` for a different period. Download the CSV before then.
 
 ## Files
 

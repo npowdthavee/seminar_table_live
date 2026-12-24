@@ -7,6 +7,7 @@ import { attendance, cleanList, rows } from "./roster.js";
 import CLASS from "./class.html";
 
 const KEEP_DAYS = 7;
+const SAVED = "saved-class-list"; // never a room, because room codes are five letters and numbers
 const json = (o, status = 200) => Response.json(o, { status, headers: { "cache-control": "no-store" } });
 const secret = () => crypto.randomUUID().replaceAll("-", "");
 const newCode = () => [...crypto.getRandomValues(new Uint8Array(5))].map((b) => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[b % 31]).join("");
@@ -15,6 +16,7 @@ const bad = (status, error) => ({ status, error });
 
 const stop = (r) => { if (r.cur) { r.log.push([r.cur.p, r.cur.at, Math.max(1, Math.round((Date.now() - r.cur.at) / 1000))]); r.cur = null; } };
 const start = (r, p) => { r.line = r.line.filter((q) => q !== p); r.cur = { p, at: Date.now() }; };
+const savedList = (env) => env.ROOMS.get(env.ROOMS.idFromName(SAVED), { locationHint: "apac" });
 const next = (r) => { stop(r); if (r.line.length) start(r, r.line[0]); };
 
 export class Room extends DurableObject {
@@ -28,9 +30,16 @@ export class Room extends DurableObject {
     for (const w of this.ctx.getWebSockets()) w.close(4404, "expired");
     this.r = null; await this.ctx.storage.deleteAll();
   }
-  async open(title) {
+  // The class list outlasts any one room. It lives in its own object, called SAVED, which never expires.
+  // Rooms copy it when they open. It is only used once HOST_PASSWORD is set, so strangers cannot open a room to read it.
+  async saved(v) {
+    if (v === undefined) return (await this.ctx.storage.get("list")) ?? null;
+    if (v) await this.ctx.storage.put("list", v); else await this.ctx.storage.delete("list");
+  }
+  async open(title, saved) {
     if (this.r) return null;
     this.r = { title, host: secret(), people: [], log: [], cur: null, line: [], ended: false };
+    if (saved) Object.assign(this.r, { list: saved.list, listAt: saved.at, here: [] });
     await this.ctx.storage.put("room", this.r);
     await this.ctx.storage.setAlarm(Date.now() + KEEP_DAYS * 864e5);
     return { key: this.r.host };
@@ -56,9 +65,13 @@ export class Room extends DurableObject {
     if (Array.isArray(b.list)) {
       const list = cleanList(b.list);
       if (!list.length) return bad(400, "There are no names in that list");
-      r.list = list; r.here = (r.here ?? []).filter((n) => list.includes(n));
+      r.list = list; r.listAt = Date.now(); r.here = (r.here ?? []).filter((n) => list.includes(n));
       for (const p of r.people) if (!list.includes(p.l)) delete p.l;
-    } else if (b.list === null) { delete r.list; delete r.here; for (const p of r.people) delete p.l; }
+      if (this.env.HOST_PASSWORD) await savedList(this.env).saved({ list, at: r.listAt });
+    } else if (b.list === null) { // for this room only, unless b.forget
+      if (b.forget) await savedList(this.env).saved(null);
+      delete r.list; delete r.listAt; delete r.here; for (const p of r.people) delete p.l;
+    }
     else if (!r.list) return bad(409, "Add your class list first");
     else if (b.link && r.people[b.link.i] && (b.link.n === "" || b.link.n === null || r.list.includes(b.link.n))) r.people[b.link.i].l = b.link.n;
     else if (b.here && r.list.includes(b.here.n)) { r.here = r.here.filter((n) => n !== b.here.n); if (b.here.on) r.here.push(b.here.n); }
@@ -76,7 +89,7 @@ export class Room extends DurableObject {
   view(w) {
     const r = this.r, o = { now: Date.now(), title: r.title, cur: r.cur, line: r.line, ended: r.ended,
       people: r.people.map((p) => w.host ? { n: p.n, x: !!p.x, free: !p.k } : { n: p.n }) };
-    if (w.host) { o.log = r.log; if (r.list) { o.att = attendance(r.list, r.people, r.here); o.rows = rows(o.att, r.people, r.log); } }
+    if (w.host) { o.log = r.log; if (r.list) { o.att = attendance(r.list, r.people, r.here); o.rows = rows(o.att, r.people, r.log); o.listAt = r.listAt; } }
     else { const m = r.log.filter((g) => g[0] === w.i); o.me = w.i; o.my = { t: m.length, d: m.reduce((a, g) => a + g[2], 0) }; }
     return o;
   }
@@ -144,7 +157,8 @@ export default {
         if (env.HOST_PASSWORD && b.pass !== env.HOST_PASSWORD) return json({ error: b.pass ? "That password is not right" : "Enter the instructor password" }, 401);
         const title = text(b.title, 120);
         if (!title) return json({ error: "Add a title" }, 400);
-        for (;;) { const code = newCode(), o = await room(code).open(title); if (o) return json({ code, key: o.key }); }
+        const saved = env.HOST_PASSWORD ? await savedList(env).saved() : null;
+        for (;;) { const code = newCode(), o = await room(code).open(title, saved); if (o) return json({ code, key: o.key }); }
       }
       if (f !== "peek" && f !== "join" && f !== "roster") return json({ error: "Not found" }, 404);
       if (!valid(c)) return json({ error: "There is no seminar with that code" }, 404);
