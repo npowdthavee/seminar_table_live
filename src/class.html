@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="utf-8"><title>Attendance</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap">
+<style>
+:root{--sun:#ffcf33;--ink:#1f1a3d;--soft:#5b5675;--hot:#c22a14;--line:#d9d5e6;--ok:#0b7a5e}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--sun);color:var(--ink);font:400 17px/1.4 Fredoka,system-ui,sans-serif}
+h1,h2{font-weight:600;line-height:1.1;margin:0;overflow-wrap:anywhere}h1{font-size:clamp(26px,5vw,38px)}h2{font-size:23px}p{margin:0}
+button,.pick{font:500 16px/1.2 Fredoka,system-ui,sans-serif;min-height:44px;padding:9px 18px;border-radius:99px;border:0;background:#fff;color:var(--ink);cursor:pointer}
+.box button{background:#f0eef6}button.go,.box button.go,.pick{background:var(--ink);color:#fff}button:disabled{opacity:.45;cursor:default}
+.pick{display:inline-flex;align-items:center}.pick:focus-within,:focus-visible{outline:3px solid var(--hot);outline-offset:2px}.pick input{position:absolute;opacity:0;width:1px;height:1px}
+select,textarea{font:400 16px/1.4 Fredoka,system-ui,sans-serif;width:100%;min-height:44px;padding:9px 12px;border:2px solid var(--line);border-radius:14px;background:#fff;color:var(--ink)}
+label{display:block;font-weight:500}.soft{color:var(--soft);font-size:15px}.err{color:var(--hot);font-weight:600}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+main{max-width:1100px;margin:auto;padding:22px 18px 40px;display:grid;gap:16px}.top{display:flex;flex-wrap:wrap;gap:12px 20px;justify-content:space-between;align-items:center}
+.box{background:#fff;border-radius:26px;padding:22px;display:grid;gap:12px;align-content:start}
+.count{font-size:clamp(30px,6vw,46px);font-weight:600;line-height:1}
+ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:0 28px}
+li{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1.5px solid #eceaf3;overflow-wrap:anywhere}li small{display:block;color:var(--soft);font-size:14px}li button{flex:none;min-height:40px;padding:6px 14px;font-size:15px}
+#ask ul{grid-template-columns:1fr}#ask li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto}@media(max-width:640px){#ask li{grid-template-columns:minmax(0,1fr) auto}#ask li span{grid-column:1/-1}}
+</style></head><body><main id="app"></main>
+<script>
+{
+const app=document.getElementById('app'),$=q=>document.querySelector(q);
+const E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const code=location.pathname.split('/')[1].toUpperCase();
+let key;try{if(location.hash.startsWith('#k')){localStorage.setItem('h-'+code,location.hash.slice(2))}key=localStorage.getItem('h-'+code)}catch{}
+key=location.hash.startsWith('#k')?location.hash.slice(2):key;if(location.hash)history.replaceState(null,'',location.pathname);
+let S=null,ws,lost=0,retry,pong=0,adding=false,found=null;const picks={};
+
+const gone=m=>{app.innerHTML='<div class="box"><h1>'+E(m)+'</h1><p>Open this page from the Attendance button on the device that opened the room.</p></div>'};
+function connect(){clearTimeout(retry);if(ws){ws.onclose=null;ws.close()}
+  const w=ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/'+encodeURIComponent(code)),slow=setTimeout(()=>w.close(),8000);
+  w.onopen=()=>w.send(JSON.stringify({key}));
+  w.onmessage=e=>{if(w!==ws)return;if(e.data==='pong'){pong=0;return}clearTimeout(slow);const j=JSON.parse(e.data);
+    if(j.gone){w.onclose=null;w.close();S=null;gone(j.error);return}
+    if(!j.log){w.onclose=null;w.close();gone('This device cannot run that seminar');return}
+    lost=0;S=j;draw()};
+  w.onclose=()=>{clearTimeout(slow);if(w!==ws)return;lost++;if(S)draw();clearTimeout(retry);retry=setTimeout(connect,Math.min(8000,400*2**lost)*(.7+Math.random()*.6))}}
+function ping(){if(!S||!ws)return;if(ws.readyState!==1){if(ws.readyState>1)connect();return}pong=1;const w=ws;w.send('ping');setTimeout(()=>{if(pong&&w===ws)connect()},5000)}
+setInterval(()=>{if(!document.hidden)ping()},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)ping()});addEventListener('online',()=>S&&connect());
+async function send(body){say('');try{const r=await fetch('/api/roster',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code,key,...body})}),j=await r.json();if(!r.ok)throw new Error(j.error);return true}catch(e){say(e instanceof TypeError||e instanceof SyntaxError?'That did not go through. Try again.':e.message);return false}}
+const say=m=>{const e=$('#ms');if(e)e.textContent=m};
+
+// ---- Reading the class list. This all happens on the instructor's device; only the names are sent.
+function split(t){const line=t.split(/\r?\n/).slice(0,60).join('\n'),n=c=>line.split(c).length;const d=n('\t')>1?'\t':n(';')>n(',')?';':',';
+  const out=[];let row=[],f='',q=false;
+  for(let i=0;i<t.length;i++){const c=t[i];
+    if(q){if(c!=='"')f+=c;else if(t[i+1]==='"'){f+='"';i++}else q=false}
+    else if(c==='"'&&!f)q=true;else if(c===d){row.push(f);f=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&t[i+1]==='\n')i++;row.push(f);out.push(row);row=[];f=''}else f+=c}
+  row.push(f);out.push(row);return out}
+const cells=tr=>[...tr.children].map(c=>c.textContent);
+async function unzip(buf){const v=new DataView(buf),u=new Uint8Array(buf),files={};let e=buf.byteLength-22;while(e>=0&&v.getUint32(e,true)!==0x06054b50)e--;if(e<0)throw 0;
+  let p=v.getUint32(e+16,true);for(let k=v.getUint16(e+10,true);k--;){const nl=v.getUint16(p+28,true),name=new TextDecoder().decode(u.subarray(p+46,p+46+nl)),at=v.getUint32(p+42,true),size=v.getUint32(p+20,true),how=v.getUint16(p+10,true);
+    files[name]=async()=>{const s=at+30+v.getUint16(at+26,true)+v.getUint16(at+28,true),b=new Blob([u.subarray(s,s+size)]);return new DOMParser().parseFromString(await new Response(how?b.stream().pipeThrough(new DecompressionStream('deflate-raw')):b).text(),'text/xml')};
+    p+=46+nl+v.getUint16(p+30,true)+v.getUint16(p+32,true)}return files}
+async function excel(buf){const z=await unzip(buf),all=(n,t)=>[...n.getElementsByTagNameNS('*',t)],txt=n=>all(n,'t').filter(t=>t.parentNode.localName!=='rPh').map(t=>t.textContent).join('');
+  const sheet=Object.keys(z).filter(n=>/^xl\/worksheets\/[^/]+\.xml$/.test(n)).sort((a,b)=>a.localeCompare(b,'en',{numeric:true}))[0],ss=z['xl/sharedStrings.xml']?all(await z['xl/sharedStrings.xml'](),'si').map(txt):[];
+  return all(await z[sheet](),'row').map(r=>{const o=[];all(r,'c').forEach((c,k)=>{const ref=(c.getAttribute('r')||'').match(/^[A-Z]+/)?.[0],x=ref?[...ref].reduce((a,l)=>a*26+l.charCodeAt(0)-64,0)-1:k,v=all(c,'v')[0]?.textContent??'';o[x]=c.getAttribute('t')==='s'?ss[+v]:c.getAttribute('t')==='inlineStr'?txt(c):v});return Array.from(o,v=>v??'')})}
+async function readFile(file){const buf=await file.arrayBuffer(),u=new Uint8Array(buf);
+  if(u[0]===0x50&&u[1]===0x4b)return excel(buf);
+  if(u[0]===0xd0&&u[1]===0xcf)throw new Error('This is an older kind of Excel file. In Excel, choose Save As and pick .xlsx or CSV, then try again.');
+  let t;if(u[0]===0xff&&u[1]===0xfe)t=new TextDecoder('utf-16le').decode(buf);else if(u[0]===0xfe&&u[1]===0xff)t=new TextDecoder('utf-16be').decode(buf);else try{t=new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch{t=new TextDecoder('windows-1252').decode(buf)}
+  // Some university systems save a web page or plain text with an .xls ending.
+  if(/^\s*<(!doctype|html|table|head|meta|style|\?xml)/i.test(t)){const d=new DOMParser().parseFromString(t,'text/html');return [...d.querySelectorAll('tr')].map(cells)}
+  return split(t)}
+const tidy=s=>String(s??'').replace(/\s+/g,' ').trim(),letters=s=>/\p{L}/u.test(s);
+// Finds the heading row and the column of names. NTU's file has several lines of course details first.
+function guess(rows){rows=rows.map(r=>r.map(tidy)).filter(r=>r.some(Boolean));let head=-1,best=0;
+  const rank=c=>/^(student'?s? |full |student full )?names?( of student)?$/i.test(c)?3:/^(first|last|given|family|sur|preferred) ?name$/i.test(c)?1:/\bname\b/i.test(c)&&c.length<40&&!/:/.test(c)&&!/course|class|module|group/i.test(c)?2:0;
+  rows.slice(0,30).forEach((r,i)=>{const m=Math.max(...r.map(rank));if(m>best){best=m;head=i}});
+  const body=rows.slice(head+1),width=Math.max(0,...body.map(r=>r.length)),label=x=>head>=0&&rows[head][x]||'Column '+(x+1);let col=0,also=-1;
+  if(head>=0){const h=rows[head].map(rank);col=h.indexOf(best);if(best===1){const f=rows[head].findIndex(c=>/^(first|given) ?name$/i.test(c)),l=rows[head].findIndex(c=>/^(last|family|sur) ?name$/i.test(c));if(f>=0&&l>=0){col=f;also=l}}}
+  else{const good=x=>body.filter(r=>letters(r[x]??'')&&!/[@\d]/.test(r[x])).length+new Set(body.map(r=>r[x])).size/1e3;for(let x=1;x<width;x++)if(good(x)>good(col))col=x}
+  return{body,width,label,col,also,example:x=>body.find(r=>r[x])?.[x]??''}}
+const names=f=>f.body.map(r=>tidy((r[f.col]??'')+' '+(f.also>=0?r[f.also]??'':''))).filter(letters);
+
+function preview(){const f=found,p=$('#pre');p.hidden=!f;if(!f)return;const n=names(f),opts=(sel,none)=>(none?'<option value="-1">Nothing</option>':'')+Array.from({length:f.width},(_,x)=>'<option value="'+x+'"'+(x===sel?' selected':'')+'>'+E(f.label(x)+(f.example(x)?', such as '+f.example(x).slice(0,40):''))+'</option>').join('');
+  p.innerHTML='<h2>'+n.length+(n.length===1?' student':' students')+' found</h2><p>'+E(n.slice(0,4).join(', '))+(n.length>5?' … '+E(n[n.length-1]):n[4]?', '+E(n[4]):'')+'</p>'+(f.width>1?'<div class="row" style="align-items:end"><label style="flex:1 1 220px">Names are in<select id="c1">'+opts(f.col)+'</select></label><label style="flex:1 1 220px">Followed by<select id="c2">'+opts(f.also,true)+'</select></label></div>':'')+'<div><button class="go" id="use"'+(n.length?'':' disabled')+'>Use this list</button></div>';
+  if($('#c1')){$('#c1').onchange=e=>{f.col=+e.target.value;preview()};$('#c2').onchange=e=>{f.also=+e.target.value;preview()}}
+  $('#use').onclick=async e=>{e.target.disabled=true;if(await send({list:names(f)})){adding=false;found=null;$('#paste').value='';preview();if(S.att)draw()}else e.target.disabled=false}}
+
+const HTML='<div class="top"><div><h1 id="ti"></h1><p id="sub">Attendance</p></div><div class="row" id="tools"><button id="b-dl">Download CSV</button><button id="b-cp">Copy results</button><button id="b-new">Change list</button><button id="b-link">Copy link for my phone</button></div></div><p class="err" id="ms" role="status"></p>'
+ +'<section class="box" id="add"><h2>Add this week\'s class list</h2><p>Choose the file from NTU as it is, or any Excel or CSV file. Only the names are kept, and they are deleted with the room.</p><div class="row"><label class="pick">Choose a file<input type="file" id="file" accept=".xls,.xlsx,.csv,.txt,.tsv,.htm,.html"></label><button id="b-back">Cancel</button><button id="b-del">Remove the list</button></div><details><summary>Or paste the names</summary><label style="margin-top:10px">One student on each line<textarea id="paste" rows="6"></textarea></label></details><div id="pre" class="box" style="background:#fff6d6" hidden></div></section>'
+ +'<div id="live"><section class="box" id="sum" style="margin-bottom:16px"></section><section class="box" id="ask" style="margin-bottom:16px"></section><section class="box" id="abs" style="margin-bottom:16px"></section><section class="box" id="here"></section></div>';
+function build(){app.innerHTML=HTML;
+  const load=async get=>{say('');try{found=guess(await get());if(!names(found).length)throw 0}catch(e){found=null;say(e instanceof Error&&e.message.startsWith('This is')?e.message:'No names could be read from that. Try saving it as CSV, or paste the names.')}preview()};
+  $('#file').onchange=e=>{const f=e.target.files[0];if(f)load(()=>readFile(f)).then(()=>e.target.value='')};
+  $('#paste').oninput=e=>{const t=e.target.value;if(!t.trim()){found=null;preview();return}load(()=>/\t/.test(t)?split(t):t.split(/\r?\n/).map(l=>[l]))};
+  $('#b-new').onclick=()=>{adding=true;draw()};$('#b-back').onclick=()=>{adding=false;found=null;preview();draw()};
+  let sure;$('#b-del').onclick=async e=>{const b=e.target;if(!sure){sure=setTimeout(()=>{sure=0;b.textContent='Remove the list'},4000);b.textContent='Tap again to remove it';return}clearTimeout(sure);sure=0;b.textContent='Remove the list';if(await send({list:null}))adding=false};
+  $('#b-dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+table(',')],{type:'text/csv'}));a.download='Seminar '+code+' attendance.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+  const copy=(b,t)=>{const was=b.dataset.t??=b.textContent;navigator.clipboard.writeText(t).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent=was,1500)}).catch(()=>say('Copying was blocked by this browser.'))};
+  $('#b-cp').onclick=e=>copy(e.target,table('\t'));$('#b-link').onclick=e=>{copy(e.target,location.origin+'/'+code+'/class#k'+key);say('Send this link only to yourself. It gives full control of the room.')};
+  app.addEventListener('change',e=>{const i=e.target.dataset?.pick;if(i!==undefined){picks[i]=e.target.value;e.target.closest('li').querySelector('button').disabled=!e.target.value}});
+  app.addEventListener('focusout',()=>setTimeout(draw));
+  app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const i=+b.dataset.i,a=b.dataset.a;b.disabled=true;
+    const v=picks[i]??b.closest('li').querySelector('select')?.value;delete picks[i];
+    (a==='match'?send({link:{i,n:v==='-'?'':S.att.list[+v].n}}):a==='undo'?send({link:{i,n:null}}):send({here:{n:S.att.list[i].n,on:a==='mark'}})).then(ok=>{if(!ok)b.disabled=false})})}
+const table=d=>{const q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\-@\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\t\n]/g,' ')};return S.rows.map(r=>r.map(q).join(d)).join('\r\n')};
+// Leaves a section alone when nothing in it changed, so live updates do not disturb what is being tapped.
+const put=(q,h)=>{const e=$(q);e.hidden=!h;if(e.was!==h){e.was=h;e.innerHTML=h}};
+function draw(){if(!S)return;if(!$('#ti'))build();const A=S.att,on=A&&!adding;
+  $('#ti').textContent=S.title;$('#sub').textContent=lost>1?'Connection lost. Trying again.':'Attendance, room '+code;
+  $('#add').hidden=!!on;$('#live').hidden=!on;$('#b-back').hidden=$('#b-del').hidden=!A;for(const b of ['#b-dl','#b-cp','#b-new'])$(b).hidden=!on;
+  if(!on)return;
+  const nm=i=>S.people[i].n,L=A.list.map((s,j)=>({...s,j,ok:s.p.length>0||s.hand})),ok=L.filter(s=>s.ok),no=L.filter(s=>!s.ok);
+  put('#sum','<p class="count">'+ok.length+' of '+L.length+' here</p><p class="soft">This page names who is absent, so keep it off the projector. Joining shows that someone had the class code. It does not prove they were in the room.</p>');
+  if(!$('#ask').contains(document.activeElement)||document.activeElement.tagName!=='SELECT'){
+    const opt=(s,p)=>'<option value="'+s.j+'"'+(String(s.j)===String(p)?' selected':'')+'>'+E(s.n)+'</option>';
+    put('#ask',A.left.length?'<h2>Who is this?</h2><p class="soft">'+(A.left.length===1?'This name does':'These names do')+' not clearly match your list. Check any suggestion before you confirm it.</p><ul>'+A.left.map(({i,g})=>{const p=picks[i]??(g<0?'':String(g));return '<li><span><b style="font-weight:600">'+E(nm(i))+'</b></span><select data-pick="'+i+'" aria-label="Student who joined as '+E(nm(i))+'"><option value="">Choose a student</option>'+no.map(s=>opt(s,p)).join('')+'<option value="-"'+(p==='-'?' selected':'')+'>Not on my list</option>'+(ok.length?'<optgroup label="Already here">'+ok.map(s=>opt(s,p)).join('')+'</optgroup>':'')+'</select><button class="go" data-a="match" data-i="'+i+'"'+(p===''?' disabled':'')+'>Confirm</button></li>'}).join('')+'</ul>':'')}
+  put('#abs','<h2>'+(S.ended?'Absent':'Not here yet')+' ('+no.length+')</h2>'+(no.length?'<ul>'+no.map(s=>'<li><span>'+E(s.n)+'</span><button data-a="mark" data-i="'+s.j+'" aria-label="Mark '+E(s.n)+' here">Mark here</button></li>').join('')+'</ul>':'<p>Everyone on your list is here.</p>'));
+  const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
+  put('#here','<h2>Here ('+ok.length+')</h2>'+(ok.length?'<ul>'+ok.map(s=>'<li><span>'+E(s.n)+(s.p.length?s.p.length===1&&same(nm(s.p[0]),s.n)?'':'<small>Joined as '+E(s.p.map(nm).join(' and '))+'</small>':'<small>Marked by you</small>')+'</span>'+(s.p.length?s.p.map(i=>'<button data-a="undo" data-i="'+i+'" aria-label="'+E(nm(i))+' is not '+E(s.n)+'">Not them</button>').join(''):'<button data-a="unmark" data-i="'+s.j+'">Undo</button>')+'</li>').join('')+'</ul>':'<p class="soft">Nobody has joined yet.</p>')
+    +(A.guests.length?'<h2 style="margin-top:10px">Not on your list ('+A.guests.length+')</h2><ul>'+A.guests.map(i=>'<li><span>'+E(nm(i))+'</span><button data-a="undo" data-i="'+i+'">Change</button></li>').join('')+'</ul>':''))}
+if(key)connect();else gone('This device cannot run that seminar');
+}
+</script></body></html>

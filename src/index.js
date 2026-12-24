@@ -3,6 +3,8 @@
 // Each room is one Durable Object with its own small database, and deletes itself after KEEP_DAYS.
 // Add a secret called HOST_PASSWORD in the Cloudflare dashboard so only you can open rooms.
 import { DurableObject } from "cloudflare:workers";
+import { attendance, cleanList, rows } from "./roster.js";
+import CLASS from "./class.html";
 
 const KEEP_DAYS = 7;
 const json = (o, status = 200) => Response.json(o, { status, headers: { "cache-control": "no-store" } });
@@ -47,6 +49,23 @@ export class Room extends DurableObject {
     await this.save();
     return { key };
   }
+  // The class list and the instructor's corrections to it. Only the instructor's key can read or change these.
+  async roster(key, b) {
+    const r = this.r;
+    if (!this.who(key)?.host) return bad(403, "This link cannot run that seminar");
+    if (Array.isArray(b.list)) {
+      const list = cleanList(b.list);
+      if (!list.length) return bad(400, "There are no names in that list");
+      r.list = list; r.here = (r.here ?? []).filter((n) => list.includes(n));
+      for (const p of r.people) if (!list.includes(p.l)) delete p.l;
+    } else if (b.list === null) { delete r.list; delete r.here; for (const p of r.people) delete p.l; }
+    else if (!r.list) return bad(409, "Add your class list first");
+    else if (b.link && r.people[b.link.i] && (b.link.n === "" || b.link.n === null || r.list.includes(b.link.n))) r.people[b.link.i].l = b.link.n;
+    else if (b.here && r.list.includes(b.here.n)) { r.here = r.here.filter((n) => n !== b.here.n); if (b.here.on) r.here.push(b.here.n); }
+    else return bad(400, "That did not go through. Try again.");
+    await this.save();
+    return { ok: true };
+  }
   who(key) {
     const r = this.r;
     if (!r || typeof key !== "string" || !key) return null;
@@ -57,7 +76,7 @@ export class Room extends DurableObject {
   view(w) {
     const r = this.r, o = { now: Date.now(), title: r.title, cur: r.cur, line: r.line, ended: r.ended,
       people: r.people.map((p) => w.host ? { n: p.n, x: !!p.x, free: !p.k } : { n: p.n }) };
-    if (w.host) o.log = r.log;
+    if (w.host) { o.log = r.log; if (r.list) { o.att = attendance(r.list, r.people, r.here); o.rows = rows(o.att, r.people, r.log); } }
     else { const m = r.log.filter((g) => g[0] === w.i); o.me = w.i; o.my = { t: m.length, d: m.reduce((a, g) => a + g[2], 0) }; }
     return o;
   }
@@ -127,13 +146,13 @@ export default {
         if (!title) return json({ error: "Add a title" }, 400);
         for (;;) { const code = newCode(), o = await room(code).open(title); if (o) return json({ code, key: o.key }); }
       }
-      if (f !== "peek" && f !== "join") return json({ error: "Not found" }, 404);
+      if (f !== "peek" && f !== "join" && f !== "roster") return json({ error: "Not found" }, 404);
       if (!valid(c)) return json({ error: "There is no seminar with that code" }, 404);
-      const o = f === "peek" ? await room(c).peek() : await room(c).join(b.name);
+      const o = f === "peek" ? await room(c).peek() : f === "roster" ? await room(c).roster(b.key, b) : await room(c).join(b.name);
       return json(o, o.status ?? 200);
     }
     if (pathname === "/favicon.ico") return new Response(null, { status: 204 });
-    return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer", "x-frame-options": "SAMEORIGIN" } });
+    return new Response(/^\/[a-z0-9]{5}\/class\/?$/i.test(pathname) ? CLASS : PAGE, { headers: { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer", "x-frame-options": "SAMEORIGIN" } });
   },
 };
 
@@ -208,7 +227,7 @@ function home(){app.innerHTML='<div class="head">'+faces+'<h1>Seminar Table</h1>
   $('#j').onsubmit=e=>{e.preventDefault();location.href='/'+encodeURIComponent($('#c').value.trim().toUpperCase())};
   $('#n').onsubmit=async e=>{e.preventDefault();try{const r=await api('new',{title:$('#t').value,pass:$('#p').value});set('h-'+r.code,r.key);location.href='/'+r.code+'/host'}catch(x){if(x.status===401)$('#pl').hidden=false;$('#er').textContent=x.message}}}
 async function join(){let r;try{r=await api('peek',{code})}catch(e){gone(e.message);return}
-  app.innerHTML='<div class="head">'+faces+'<h1>'+E(r.title)+'</h1><p>Your class will see your name. How long and how often you speak is recorded for your instructor.</p></div><div class="cards one"><form class="card" id="j"><label>Your name<input id="nm" required maxlength="40" autocomplete="name" autofocus></label><button class="go">Join the table</button><p class="err" id="er" role="alert"></p></form></div>';
+  app.innerHTML='<div class="head">'+faces+'<h1>'+E(r.title)+'</h1><p>Your class will see your name. Your instructor gets a record of who joined, and how long and how often each person speaks.</p></div><div class="cards one"><form class="card" id="j"><label>Your name<input id="nm" required maxlength="40" autocomplete="name" autofocus></label><button class="go">Join the table</button><p class="err" id="er" role="alert"></p></form></div>';
   $('#j').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const r=await api('join',{code,name:$('#nm').value});key=r.key;set('s-'+code,key);S=null;poll()}catch(x){$('#er').textContent=x.message;b.disabled=false}}}
 
 function draw(){if(!S)return;host?drawHost():drawMe()}
@@ -221,10 +240,10 @@ function drawMe(){const on=S.cur?.p===S.me,q=S.line.indexOf(S.me);
   $('#ms').textContent=lost>1?'Connection lost. Trying again.':msg;tick()}
 function sums(){const o=S.people.map(()=>({t:0,d:0}));for(const[p,,d]of S.log){o[p].t++;o[p].d+=d}return o}
 const gini=a=>{const n=a.length,t=a.reduce((x,y)=>x+y,0);if(!n||!t)return null;return[...a].sort((x,y)=>x-y).reduce((x,v,i)=>x+(2*(i+1)-n-1)*v,0)/(n*t)};
-function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti"></h1><div class="row"><button id="b-st"></button><button id="b-un">Undo last turn</button><button id="b-csv">Copy results</button><button id="b-dl">Download CSV</button><button class="go" id="b-end"></button></div></div><div class="live"><div><p class="err" id="ms" role="status"></p><div id="room" class="room"></div></div><div class="side"><div class="box" id="jn"><h2>Join here</h2><div id="qr"></div><span class="code"></span><span class="soft" id="url"></span></div><div class="box" id="nx"></div><div id="st" class="side"></div></div></div>';
+function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti"></h1><div class="row"><button id="b-st"></button><button id="b-un">Undo last turn</button><button id="b-csv">Copy results</button><button id="b-dl">Download CSV</button><button id="b-at">Attendance</button><button class="go" id="b-end"></button></div></div><div class="live"><div><p class="err" id="ms" role="status"></p><div id="room" class="room"></div></div><div class="side"><div class="box" id="jn"><h2>Join here</h2><div id="qr"></div><span class="code"></span><span class="soft" id="url"></span></div><div class="box" id="nx"></div><div id="st" class="side"></div></div></div>';
     $('.code').textContent=code;$('#url').textContent=location.host+'/'+code;
     const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';s.onload=()=>{const q=qrcode(0,'M');q.addData(location.origin+'/'+code);q.make();$('#qr').innerHTML=q.createSvgTag({cellSize:4,margin:0,scalable:true})};s.onerror=()=>$('#qr').hidden=true;document.head.append(s);
-    $('#b-st').onclick=()=>{stats=!stats;draw()};$('#b-un').onclick=()=>act('undo');$('#b-end').onclick=()=>act(S.ended?'reopen':'end');
+    $('#b-st').onclick=()=>{stats=!stats;draw()};$('#b-un').onclick=()=>act('undo');$('#b-at').onclick=()=>open('/'+code+'/class','_blank');$('#b-end').onclick=()=>act(S.ended?'reopen':'end');
     $('#b-dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\\ufeff'+table(',')],{type:'text/csv'}));a.download='Seminar '+code+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
     $('#b-csv').onclick=e=>navigator.clipboard.writeText(table('\\t')).then(()=>{e.target.textContent='Copied';setTimeout(()=>e.target.textContent='Copy results',1500)}).catch(()=>{msg='Copying was blocked. Use Download CSV.';draw()});
     app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const i=+b.dataset.i;if(b.dataset.a==='seat')act(S.cur?.p===i||S.line.includes(i)?'out':'now',i);else if(b.dataset.a==='link')navigator.clipboard.writeText(location.origin+'/'+code+'/host#k'+key).then(()=>b.textContent='Copied. Keep it private.').catch(()=>{});else act(b.dataset.a,i)});
@@ -247,7 +266,7 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
   $('#nx').innerHTML='<h2>In line</h2>'+(S.line.length?'<div class="ln">'+S.line.map((i,k)=>'<span>'+(k+1)+face(i,40)+E(S.people[i].n)+'</span>').join('')+'</div>':'<span class="soft">Nobody is waiting.</span>')+(S.cur?'<button class="go" data-a="out" data-i="'+S.cur.p+'">End this turn</button>':'');
   const quiet=all.filter(i=>!su[i].t&&S.cur?.p!==i),G=gini(all.map(i=>su[i].d)),mx=Math.max(1,...su.map(s=>s.d));
   $('#st').innerHTML=!stats?'':'<div class="box"><h2>'+(n-quiet.length)+' of '+n+' have spoken</h2><span>Talk-time Gini '+(G===null?'not available yet':G.toFixed(2)+', where 0 is even')+'</span>'+(quiet.length?'<span><b>Not heard yet.</b> '+E(quiet.map(i=>S.people[i].n).join(', '))+'</span>':'')+'</div><div class="box" style="gap:4px"><h2 style="margin-bottom:6px">Talk time</h2>'+[...all].sort((a,b)=>su[b].d-su[a].d).map(i=>'<div class="bar">'+face(i,30)+'<span>'+E(S.people[i].n)+'</span><div><i style="width:'+su[i].d/mx*100+'%;background:'+col(i)+'"></i></div><span>'+clock(su[i].d)+'</span></div>').join('')+'</div><div class="box ppl"><h2>Manage people</h2><span class="soft">Use Let back in if someone changes phone or clears their browser. They then rejoin with the same name.</span>'+all.map(i=>'<div><div>'+E(S.people[i].n)+'</div><div class="row" style="gap:6px"><button data-a="free" data-i="'+i+'" '+(S.people[i].free?'disabled':'')+'>'+(S.people[i].free?'Waiting for them':'Let back in')+'</button><button data-a="hide" data-i="'+i+'">Remove</button></div></div>').join('')+'<button data-a="link">Copy instructor link</button></div>';tick()}
-const table=d=>{const su=sums(),q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\\-@\\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\\t\\n]/g,' ')};return[['Student','Turns','Seconds'],...S.people.map((p,i)=>[p.n,su[i].t,su[i].d]).filter((r,i)=>!S.people[i].x||r[1])].map(r=>r.map(q).join(d)).join('\\r\\n')};
+const table=d=>{const su=sums(),q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\\-@\\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\\t\\n]/g,' ')};return(S.rows||[['Student','Turns','Seconds'],...S.people.map((p,i)=>[p.n,su[i].t,su[i].d]).filter((r,i)=>!S.people[i].x||r[1])]).map(r=>r.map(q).join(d)).join('\\r\\n')};
 function tick(){const c=$('#clk');if(c&&S?.cur)c.textContent=clock((Date.now()+off-S.cur.at)/1000)}setInterval(tick,500);
 if(!code)home();else if(host){key?poll():gone('This device cannot run that seminar')}else key?poll():join();
 }

@@ -11,11 +11,22 @@ Students join with a class code and a name, then tap in and out as they speak. T
 
 Never put the password in this repository. After setup, each change saved to the connected branch goes live automatically.
 
+## Attendance
+
+Select Attendance on the room screen to open a separate page for the instructor, and add that week's class list there. NTU's class attendance `.xls` works as downloaded, and so do `.xlsx`, CSV and pasted names. The page shows who has not joined, asks about typed names it cannot match with confidence, and adds attendance to the CSV. Keep this page off the projector.
+
+The file is read on the instructor's device. Only the names are sent, and only the instructor's link can read them.
+
 ## Student data
 
-Names and talk times are stored in the room's own database on Cloudflare. Each room deletes itself seven days after it is opened. Change `KEEP_DAYS` at the top of `src/index.js` for a different period. Download the CSV before then.
+Never put a real class list in this repository.
+
+
+Names, the class list and talk times are stored in the room's own database on Cloudflare. Each room deletes itself seven days after it is opened. Change `KEEP_DAYS` at the top of `src/index.js` for a different period. Download the CSV before then.
 
 ## Files
 
-- `src/index.js` is the whole app
+- `src/index.js` is the server and the pages for students and the room screen
+- `src/class.html` is the attendance page
+- `src/roster.js` matches typed names to the class list. Test it with `node --test`
 - `wrangler.jsonc` tells Cloudflare how to run it
