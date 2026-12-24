@@ -13,9 +13,7 @@ const bad = (status, error) => ({ status, error });
 
 // A finished turn is [person, start time, seconds, 1 if the instructor marked it as a good point].
 const stop = (r) => { if (r.cur) { r.log.push([r.cur.p, r.cur.at, Math.max(1, Math.round((Date.now() - r.cur.at) / 1000)), r.cur.g ? 1 : 0]); r.cur = null; } };
-// One random student gets the golden retriever, just for fun. It is picked when the first turn starts, so everyone who is there has the same chance.
-const pickDog = (r) => { const a = r.people.map((p, i) => i).filter((i) => !r.people[i].x); if (!a.includes(r.dog)) r.dog = a[Math.floor(Math.random() * a.length)]; };
-const start = (r, p) => { pickDog(r); r.line = r.line.filter((q) => q !== p); r.cur = { p, at: Date.now() }; };
+const start = (r, p) => { r.line = r.line.filter((q) => q !== p); r.cur = { p, at: Date.now() }; };
 const next = (r) => { stop(r); if (r.line.length) start(r, r.line[0]); };
 
 export class Room extends DurableObject {
@@ -60,8 +58,8 @@ export class Room extends DurableObject {
   view(w) {
     const r = this.r, o = { now: Date.now(), title: r.title, cur: r.cur && { p: r.cur.p, at: r.cur.at }, line: r.line, ended: r.ended,
       people: r.people.map((p) => w.host ? { n: p.n, x: !!p.x, free: !p.k } : { n: p.n }) };
-    if (w.host) { o.dog = r.dog; o.log = r.log; o.cur = r.cur; } // only the instructor sees good points
-    else { const m = r.log.filter((g) => g[0] === w.i); o.me = w.i; o.dog = r.dog === w.i; o.my = { t: m.length, d: m.reduce((a, g) => a + g[2], 0) }; }
+    if (w.host) { o.log = r.log; o.cur = r.cur; } // only the instructor sees good points
+    else { const m = r.log.filter((g) => g[0] === w.i); o.me = w.i; o.my = { t: m.length, d: m.reduce((a, g) => a + g[2], 0) }; }
     return o;
   }
   // Sends one person their own view, or sends them back to the name screen if they no longer have a seat.
@@ -176,7 +174,7 @@ label{display:block;font-weight:500}:focus-visible{outline:3px solid var(--ink);
 #pup .dog{width:var(--w);left:calc(var(--w)*-.5)}#pup .go4{width:calc(var(--w)*1.3);left:calc(var(--w)*-.65)}
 .go4 .leg{animation:leg .5s ease-in-out infinite alternate}.go4 .leg.b{animation-delay:-.5s}.go4 .tail{animation:tail .25s ease-in-out infinite alternate;transform-origin:24px 46px}@keyframes leg{from{transform:rotate(-22deg)}to{transform:rotate(22deg)}}@keyframes tail{from{transform:rotate(-8deg)}to{transform:rotate(14deg)}}
 .pet{display:block;position:relative;width:var(--z);margin:auto}.seat .dog{position:absolute;left:66%;bottom:-6%;width:72%;height:auto;margin:0}
-.room.grid{height:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:18px 8px}.grid>svg{display:none}.grid .mid{position:static;transform:none;grid-column:1/-1;border-radius:32px;padding:26px 20px;background:var(--blend)}.grid .seat{position:relative;margin:0;width:auto;align-self:start;font-size:17px}
+.room.grid{height:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:18px 8px}.grid>svg{display:none}.grid .mid{position:static;transform:none;grid-column:1/-1;border-radius:32px;padding:26px 20px;background:var(--blend)}.mid .dog{width:84px;height:auto;margin:0 auto 10px}.grid .seat{position:relative;margin:0;width:auto;align-self:start;font-size:17px}
 .side{display:grid;gap:18px}.box{background:var(--tint);border-radius:28px;padding:20px 22px;display:grid;gap:10px}#jn{text-align:center;justify-items:center}#qr{width:min(200px,25vh)}#qr svg{width:100%;height:auto}.code{font-weight:700;font-size:56px;line-height:1;letter-spacing:.05em}#url{font-size:15px;overflow-wrap:anywhere}
 .ln{display:grid;gap:6px;max-height:34vh;overflow:auto}.ln span{display:flex;gap:12px;align-items:center;font-size:21px;font-weight:500;line-height:1.15}.ln svg,.bar svg{flex:none}
 .gp{background:#fff;overflow-wrap:anywhere}.gp[aria-pressed=true]{background:var(--sun);font-weight:600}
@@ -227,34 +225,32 @@ async function join(){let r;try{r=await api('peek',{code})}catch(e){gone(e.messa
 
 function draw(){if(!S)return;host?drawHost():drawMe()}
 function drawMe(){const on=S.cur?.p===S.me,q=S.line.indexOf(S.me);
-  if(!$('#tap')){app.innerHTML='<div class="me"><i class="ring"></i><i class="ring"></i><h1 id="ti"></h1><p id="who"></p><p id="dg" hidden>The golden retriever chose you today</p><button id="tap"></button><p id="mine"></p><p id="ms" role="status"></p></div>';$('#tap').onclick=()=>{const o=S.cur?.p===S.me||S.line.includes(S.me);act(o?'out':'in')}}
+  if(!$('#tap')){app.innerHTML='<div class="me"><i class="ring"></i><i class="ring"></i><h1 id="ti"></h1><p id="who"></p><p id="dg" hidden>The golden retriever is sitting with you</p><button id="tap"></button><p id="mine"></p><p id="ms" role="status"></p></div>';$('#tap').onclick=()=>{const o=S.cur?.p===S.me||S.line.includes(S.me);act(o?'out':'in')}}
   $('#ti').textContent=S.title;$('#who').textContent=S.ended?'This seminar has finished.':on?'You have the floor':S.cur?S.people[S.cur.p].n+' is speaking':'Nobody is speaking';
   const m=$('.me'),t=$('#tap');m.className='me '+(S.ended?'done':on?'on':q>=0?'wait':'');m.style.cssText=on?'background:'+col(S.me):'';t.disabled=S.ended;
-  $('#dg').hidden=!S.dog;t.innerHTML='<i class="pet">'+face(S.me,200,on)+(S.dog?dog:'')+'</i>'+(S.ended?'Finished':on?'<time id="clk"></time><span class="out">Tap out</span>':q>=0?(q?'In line':'You are next')+'<small>'+(q?q+' ahead of you. ':'')+'Tap to leave the line</small>':S.cur?'Tap in<small>Joins the line to speak</small>':'Tap in<small>Starts your turn</small>');
+  $('#dg').hidden=!on;t.innerHTML='<i class="pet">'+face(S.me,200,on)+(on?dog:'')+'</i>'+(S.ended?'Finished':on?'<time id="clk"></time><span class="out">Tap out</span>':q>=0?(q?'In line':'You are next')+'<small>'+(q?q+' ahead of you. ':'')+'Tap to leave the line</small>':S.cur?'Tap in<small>Joins the line to speak</small>':'Tap in<small>Starts your turn</small>');
   $('#mine').textContent=S.people[S.me].n+', '+(S.my.t===1?'1 turn':S.my.t+' turns')+', '+clock(S.my.d);
   $('#ms').textContent=lost>1?'Connection lost. Trying again.':msg;tick()}
 function sums(){const o=S.people.map(()=>({t:0,d:0,g:0}));for(const[p,,d,g]of S.log){o[p].t++;o[p].d+=d;if(g)o[p].g++}return o}
 // Buttons for the person speaking and the one before, since the next in line starts straight away. No totals here, as this screen is projected.
 const good=()=>{const l=S.log[S.log.length-1],b=(p,at,g)=>'<button class="gp" data-a="good" data-i="'+at+'" aria-pressed="'+!!g+'">'+(g?'✓ ':'')+'Good point, '+E(S.people[p].n)+'</button>';return(S.cur?b(S.cur.p,S.cur.at,S.cur.g):'')+(l?b(l[0],l[1],l[3]):'')};
 const gini=a=>{const n=a.length,t=a.reduce((x,y)=>x+y,0);if(!n||!t)return null;return[...a].sort((x,y)=>x-y).reduce((x,v,i)=>x+(2*(i+1)-n-1)*v,0)/(n*t)};
-// The golden retriever on the room display. It sits beside whoever is speaking. When nobody is, it strolls round the table
-// now and then and ends up beside its own student. Only this screen moves it; the server just knows whose dog it is.
+// The class's golden retriever, on the room display from the moment the room opens. It sits beside whoever is speaking.
+// When nobody is, it strolls round the table now and then and sits down wherever it stops. Only this screen moves it.
 const pup=document.createElement('div');pup.id='pup';
-let walk=null,spot=null,dx=0,dy=0,dang=0,plan=[],resting=true,hurry=false,due=0,then=0,flip=1;
-const calm=matchMedia('(prefers-reduced-motion:reduce)');
+let walk=null,spot=null,dx=0,dy=0,dang=Math.PI*.6,plan=[],resting=true,hurry=false,due=0,then=0,flip=1; // spot is the seat it is at, or null for the table
+const calm=matchMedia('(prefers-reduced-motion:reduce)'),onTable=a=>({x:walk.cx+walk.rx*Math.cos(a),y:walk.cy+walk.ry*Math.sin(a),a});
 const lane=(from,by)=>{const k=Math.max(1,Math.ceil(Math.abs(by)/.12));return Array.from({length:k},(_,j)=>({a:from+by*(j+1)/k}))};
-const goSit=(i,fast)=>{const d=walk.seat(i).a-dang;spot=i;hurry=fast;resting=false;plan=[...lane(dang,Math.atan2(Math.sin(d),Math.cos(d))),{sit:true}]};
 function stroll(now){requestAnimationFrame(stroll);const dt=Math.min(.05,(now-then)/1000);then=now;if(!walk||!pup.isConnected)return;
   const c=S.cur?.p;let pose='sit';
-  if(spot===null?resting:!walk.has(spot)){spot=walk.dog;resting=true;due=0}
-  if(walk.has(c)&&spot!==c){if(calm.matches){spot=c;resting=true}else goSit(c,true)}
-  if(resting){const p=walk.seat(spot);dx=p.x;dy=p.y;dang=p.a;if(S.cur||S.ended||calm.matches)due=0;else if(!due)due=now+10000+Math.random()*15000;
-    else if(now>due){plan=[{a:dang},...lane(dang,(1+Math.random()*4)*(Math.random()<.5?-1:1)),{wait:1500+Math.random()*2500}];spot=null;resting=false;hurry=false}}
-  else{if(!plan.length)goSit(walk.dog,false);
-    const t=plan[0];if(t.wait){t.wait-=dt*1000;if(t.wait<=0)plan.shift()}
-    else{const q=t.sit&&walk.seat(spot),x=q?q.x:walk.cx+walk.rx*Math.cos(t.a),y=q?q.y:walk.cy+walk.ry*Math.sin(t.a),d=Math.hypot(x-dx,y-dy),m=walk.w*(hurry?4:1.2)*dt;pose='walk';
-      if(Math.abs(x-dx)>2)flip=x<dx?-1:1;
-      if(d<=m){dx=x;dy=y;if(q){resting=true;due=0}else dang=t.a;plan.shift()}else{dx+=(x-dx)/d*m;dy+=(y-dy)/d*m}}}
+  if(spot!==null&&!walk.has(spot)){spot=null;plan=[{a:dang}];resting=calm.matches}
+  if(walk.has(c)&&spot!==c){const d=walk.seat(c).a-dang;spot=c;plan=calm.matches?[]:[...lane(dang,Math.atan2(Math.sin(d),Math.cos(d))),{sit:true}];resting=calm.matches;hurry=true}
+  if(!plan.length)resting=true;
+  if(resting){const p=spot===null?onTable(dang):walk.seat(spot);dx=p.x;dy=p.y;dang=p.a;if(S.cur||S.ended||calm.matches)due=0;else if(!due)due=now+10000+Math.random()*15000;
+    else if(now>due){plan=[{a:dang},...lane(dang,(1+Math.random()*4)*(Math.random()<.5?-1:1))];spot=null;resting=hurry=false;due=0}}
+  else{const t=plan[0],q=t.sit?walk.seat(spot):onTable(t.a),d=Math.hypot(q.x-dx,q.y-dy),m=walk.w*(hurry?4:1.2)*dt;pose='walk';
+    if(Math.abs(q.x-dx)>2)flip=q.x<dx?-1:1;
+    if(d<=m){dx=q.x;dy=q.y;dang=q.a;plan.shift()}else{dx+=(q.x-dx)/d*m;dy+=(q.y-dy)/d*m}}
   if(pup.dataset.pose!==pose)pup.dataset.pose=pose;pup.style.setProperty('--w',walk.w+'px');pup.style.transform='translate('+dx+'px,'+dy+'px) scaleX('+(pose==='sit'?1:flip)+')'}
 if(host){pup.innerHTML=DOGS;requestAnimationFrame(stroll)}
 function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti"></h1><div class="row"><button id="b-st"></button><button id="b-un">Undo last turn</button><button id="b-csv">Copy results</button><button id="b-dl">Download CSV</button><button class="go" id="b-end"></button></div></div><div class="live"><div><p class="err" id="ms" role="status"></p><div id="room" class="room"></div></div><div class="side"><div class="box" id="jn"><h2>Join here</h2><div id="qr"></div><span class="code"></span><span class="soft" id="url"></span></div><div class="box" id="nx"></div><div id="st" class="side"></div></div></div>';
@@ -279,9 +275,9 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
       art+='<path d="M'+e(a-.3)+'L'+(cx+(s[0]-cx)*r)+' '+(cy+(s[1]-cy)*r)+'L'+e(a+.3)+'Z" fill="'+col(c)+'"/>'}
     art+='<ellipse cx="'+cx+'" cy="'+cy+'" rx="'+bx+'" ry="'+by+'" fill="'+(S.cur?col(c):'#fff')+'"/>'}
   const nm=S.cur?S.people[c].n:S.ended?'Seminar finished':!n?'Waiting for people to join':S.log.length?'Who is next?':'Who will start?',fs=grid?'':'width:'+bx*1.6+'px;font-size:'+Math.max(bx*.16,Math.min(bx*.33,bx*2.9/nm.length))+'px;';
-  R.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" aria-hidden="true">'+art+'</svg><div class="mid" style="'+fs+(S.cur&&grid?'background:'+col(c):'')+'">'+E(nm)+(S.cur?'<time id="clk"></time>':'')+'</div>'+all.map((i,k)=>{const q=S.line.indexOf(i),on=c===i,z=grid?64:on?Math.round(f*1.4):f,p=at(k,1);return '<button class="seat'+(on?' talk':'')+'" style="'+(grid?'':'left:'+p[0]+'px;top:'+(p[1]-z/2)+'px')+'" data-a="seat" data-i="'+i+'">'+(grid&&S.dog in pos&&(c in pos?c:S.dog)===i?'<i class="pet" style="--z:'+z+'px">'+face(i,z,on,!su[i].t&&!on)+dog+'</i>':face(i,z,on,!su[i].t&&!on))+'<span>'+E(S.people[i].n)+'</span>'+(q>=0?'<em style="margin-left:'+z*.22+'px" aria-label="In line, '+(q+1)+'">'+(q+1)+'</em>':'')+'</button>'}).join('');
-  if(grid||!(S.dog in pos))walk=null;
-  else{walk={cx,cy,rx:rx*.67,ry:ry*.56,w:f*.72,dog:S.dog,has:i=>i in pos,seat:i=>{const p=at(pos[i],1),z=c===i?f*1.4:f;return{x:p[0]+z*.52,y:p[1]+z*.56,a:2*Math.PI*pos[i]/n-Math.PI/2}}};R.append(pup)}
+  R.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" aria-hidden="true">'+art+'</svg><div class="mid" style="'+fs+(S.cur&&grid?'background:'+col(c):'')+'">'+(grid&&!S.cur?dog:'')+E(nm)+(S.cur?'<time id="clk"></time>':'')+'</div>'+all.map((i,k)=>{const q=S.line.indexOf(i),on=c===i,z=grid?64:on?Math.round(f*1.4):f,p=at(k,1);return '<button class="seat'+(on?' talk':'')+'" style="'+(grid?'':'left:'+p[0]+'px;top:'+(p[1]-z/2)+'px')+'" data-a="seat" data-i="'+i+'">'+(grid&&on?'<i class="pet" style="--z:'+z+'px">'+face(i,z,on,!su[i].t&&!on)+dog+'</i>':face(i,z,on,!su[i].t&&!on))+'<span>'+E(S.people[i].n)+'</span>'+(q>=0?'<em style="margin-left:'+z*.22+'px" aria-label="In line, '+(q+1)+'">'+(q+1)+'</em>':'')+'</button>'}).join('');
+  if(grid)walk=null;
+  else{walk={cx,cy,rx:rx*.67,ry:ry*.56,w:f*.72,has:i=>i in pos,seat:i=>{const p=at(pos[i],1),z=c===i?f*1.4:f;return{x:p[0]+z*.52,y:p[1]+z*.56,a:2*Math.PI*pos[i]/n-Math.PI/2}}};R.append(pup)}
   $('#nx').innerHTML='<h2>In line</h2>'+(S.line.length?'<div class="ln">'+S.line.map((i,k)=>'<span>'+(k+1)+face(i,40)+E(S.people[i].n)+'</span>').join('')+'</div>':'<span class="soft">Nobody is waiting.</span>')+(S.cur?'<button class="go" data-a="out" data-i="'+S.cur.p+'">End this turn</button>':'')+good();
   const quiet=all.filter(i=>!su[i].t&&S.cur?.p!==i),G=gini(all.map(i=>su[i].d)),mx=Math.max(1,...su.map(s=>s.d));
   $('#st').innerHTML=!stats?'':'<div class="box"><h2>'+(n-quiet.length)+' of '+n+' have spoken</h2><span>Talk-time Gini '+(G===null?'not available yet':G.toFixed(2)+', where 0 is even')+'</span>'+(quiet.length?'<span><b>Not heard yet.</b> '+E(quiet.map(i=>S.people[i].n).join(', '))+'</span>':'')+'</div><div class="box" style="gap:4px"><h2 style="margin-bottom:6px">Talk time</h2>'+[...all].sort((a,b)=>su[b].d-su[a].d).map(i=>'<div class="bar">'+face(i,30)+'<span>'+E(S.people[i].n)+'</span><div><i style="width:'+su[i].d/mx*100+'%;background:'+col(i)+'"></i></div><span>'+clock(su[i].d)+'</span></div>').join('')+'</div><div class="box ppl"><h2>Manage people</h2><span class="soft">Use Let back in if someone changes phone or clears their browser. They then rejoin with the same name.</span>'+all.map(i=>'<div><div>'+E(S.people[i].n)+'</div><div class="row" style="gap:6px"><button data-a="free" data-i="'+i+'" '+(S.people[i].free?'disabled':'')+'>'+(S.people[i].free?'Waiting for them':'Let back in')+'</button><button data-a="hide" data-i="'+i+'">Remove</button></div></div>').join('')+'<button data-a="link">Copy instructor link</button></div>';tick()}
