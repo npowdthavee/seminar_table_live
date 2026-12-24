@@ -145,12 +145,12 @@ export default {
 // The page that both students and the instructor see.
 const PAGE = `<!DOCTYPE html>
 <html lang="en-GB"><head><meta charset="utf-8"><title>Seminar Table</title>
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#ffcf33"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f3d9ee"><meta name="robots" content="noindex">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap">
 <style>
-:root{--sun:#ffcf33;--ink:#1f1a3d;--soft:#5b5676;--hot:#b3261e;--tint:#fff3c9;--line:#cfcadf}
+:root{--sun:#e6daf8;--bg:linear-gradient(120deg,#ffdccb,#fbd3e4 35%,#ddd3f8 68%,#c9e3fb);--web:#c3aeea;--ink:#1f1a3d;--soft:#5b5676;--hot:#b3261e;--tint:#f0e9fb;--line:#cfcadf}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
-body{margin:0;background:var(--sun);color:var(--ink);font:400 17px/1.45 Fredoka,system-ui,sans-serif}
+body{margin:0;min-height:100dvh;background:var(--bg) fixed;color:var(--ink);font:400 17px/1.45 Fredoka,system-ui,sans-serif}
 h1,h2{font-weight:600;line-height:1.1;margin:0;overflow-wrap:anywhere}h1{font-size:clamp(28px,5vw,42px)}h2{font-size:26px}p{margin:0}svg{display:block}
 button{font:500 17px/1.2 Fredoka,system-ui,sans-serif;min-height:44px;padding:10px 18px;border-radius:99px;border:0;background:#fff;color:inherit;cursor:pointer}button.go{background:var(--ink);color:#fff}button:disabled{opacity:.5;cursor:default}
 input{font:18px Fredoka,system-ui,sans-serif;width:100%;min-height:52px;margin-top:6px;padding:10px 16px;border:2px solid var(--line);border-radius:16px;background:#fff;color:var(--ink)}
@@ -160,7 +160,7 @@ label{display:block;font-weight:500}:focus-visible{outline:3px solid var(--ink);
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;max-width:820px;margin:auto;padding:0 16px 40px;align-items:start}.cards.one{max-width:440px}
 .card{background:#fff;border-radius:28px;padding:24px;display:grid;gap:16px}.card .plain{background:var(--tint)}
 /* student */
-.me{min-height:100dvh;display:flex;flex-direction:column;align-items:center;padding:28px 20px max(24px,env(safe-area-inset-bottom));text-align:center;gap:6px;background:var(--sun);position:relative;overflow:hidden}.me.wait,.me.done{background:#fff}.me h1{font-size:26px}.me>p{font-size:19px}.me>*{position:relative}
+.me{min-height:100dvh;display:flex;flex-direction:column;align-items:center;padding:28px 20px max(24px,env(safe-area-inset-bottom));text-align:center;gap:6px;position:relative;overflow:hidden}.me.wait,.me.done{background:#fff}.me h1{font-size:26px}.me>p{font-size:19px}.me>*{position:relative}
 #tap{flex:1;width:100%;min-height:330px;padding:12px;border-radius:32px;background:none;display:grid;place-content:center;justify-items:center;font-weight:600;font-size:clamp(48px,16vw,66px);line-height:1;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}#tap:disabled{opacity:1}#tap:active svg{transform:scale(.94)}#tap:focus-visible{outline-color:currentColor;outline-offset:-4px}
 #tap svg{width:min(200px,28vh);height:auto;margin-bottom:22px;transition:transform .12s}#tap small{font-weight:400;font-size:21px;line-height:1.3;margin-top:10px}#tap time{font-size:clamp(68px,22vw,88px);font-variant-numeric:tabular-nums}#tap .out{font-size:46px;margin-top:4px}
 .on #tap svg{border-radius:50%;box-shadow:0 0 0 8px #fff}.ring{display:none;position:absolute!important;left:50%;top:44%;width:300px;height:300px;margin:-150px;border-radius:50%;background:#fff;opacity:.16}.on .ring{display:block;animation:ring 3s ease-in-out infinite alternate}.on .ring+.ring{animation-delay:-1.5s;width:460px;height:460px;margin:-230px}@keyframes ring{to{transform:scale(1.3)}}
@@ -191,7 +191,7 @@ const clock=s=>{s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+String(s
 const C=[['#2457e6','#fff'],['#e8452f','#fff'],['#0b7f5e','#fff'],['#f58bc0','#1f1a3d'],['#d42673','#fff'],['#35b6d6','#1f1a3d'],['#ff8a1f','#1f1a3d']],col=i=>C[i%7][0],txt=i=>C[i%7][1];
 const HAIR=['M-60 0V-60H60V0H48Q20 -26 -48 0','M-60 -14V-60H60V-14H46Q0 -30 -46 -14','M-60 4V-60H60V4H48Q36 -20 0 -24T-48 4','M-60 -27V-60H60V0H48Q30 -30 -40 -27'];
 // Each person keeps one face, picked by the order they joined. A dashed ring means they have not spoken yet.
-const face=(i,s,talk,ring)=>'<svg aria-hidden="true" width="'+s+'" height="'+s+'" viewBox="-48 -48 96 96"><clipPath id="fc"><circle r="48"/></clipPath><g clip-path="url(#fc)"><circle r="50" fill="'+col(i)+'"/><path d="'+HAIR[(i+Math.floor(i/7))%4]+'" fill="#1f1a3d"/></g>'+[-13,13].map(x=>'<circle cx="'+x+'" cy="-4" r="7" fill="#fff"/><circle cx="'+(x+(talk?0:1.5))+'" cy="-3" r="3.6" fill="#1f1a3d"/>').join('')+(talk?'<path d="M-13 14H13A13 15 0 0 1 -13 14Z" fill="#1f1a3d"/><path d="M-6 25Q0 19 6 25Q0 31 -6 25" fill="#ff9d8f"/>':'<path d="M-9 17Q0 24 9 17" fill="none" stroke="#1f1a3d" stroke-width="4" stroke-linecap="round"/>')+(ring?'<circle r="56" fill="none" stroke="#fff" stroke-width="5" stroke-dasharray="9 9" stroke-linecap="round"/>':'')+'</svg>';
+const face=(i,s,talk,ring)=>'<svg aria-hidden="true" width="'+s+'" height="'+s+'" viewBox="-48 -48 96 96"><clipPath id="fc"><circle r="48"/></clipPath><g clip-path="url(#fc)"><circle r="50" fill="'+col(i)+'"/><path d="'+HAIR[(i+Math.floor(i/7))%4]+'" fill="#1f1a3d"/></g>'+[-13,13].map(x=>'<circle cx="'+x+'" cy="-4" r="7" fill="#fff"/><circle cx="'+(x+(talk?0:1.5))+'" cy="-3" r="3.6" fill="#1f1a3d"/>').join('')+(talk?'<path d="M-13 14H13A13 15 0 0 1 -13 14Z" fill="#1f1a3d"/><path d="M-6 25Q0 19 6 25Q0 31 -6 25" fill="#ff9d8f"/>':'<path d="M-9 17Q0 24 9 17" fill="none" stroke="#1f1a3d" stroke-width="4" stroke-linecap="round"/>')+(ring?'<circle r="56" fill="none" stroke="var(--web)" stroke-width="5" stroke-dasharray="9 9" stroke-linecap="round"/>':'')+'</svg>';
 const faces='<div class="faces">'+[0,1,4,2,6].map((i,k)=>face(i,k===2?92:68,k===2)).join('')+'</div>';
 async function api(path,body){const r=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(r.status===204)return null;const j=await r.json().catch(()=>({error:'The server did not answer. Try again.'}));if(!r.ok){const e=new Error(j.error);e.status=r.status;throw e}return j}
 const take=j=>{if(j){off=j.now-Date.now();S=j;draw()}};
@@ -246,7 +246,7 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
   let art='';
   if(grid)R.className='room grid';
   else{if(f<72)R.className='room tight';const pr={};for(let k=1;k<S.log.length;k++){const a=S.log[k-1][0],b=S.log[k][0];if(a!==b&&a in pos&&b in pos){const z=Math.min(a,b)+'-'+Math.max(a,b);pr[z]=(pr[z]||0)+1}}
-    art='<ellipse cx="'+cx+'" cy="'+cy+'" rx="'+rx*.8+'" ry="'+ry*.7+'" fill="#fff"/>'+Object.entries(pr).map(([z,v])=>{const[a,b]=z.split('-').map(i=>at(pos[i],.71)),q=j=>[cx,cy][j]*.4+(a[j]+b[j])*.3;return '<path d="M'+a+'Q'+q(0)+' '+q(1)+' '+b+'" fill="none" stroke="#ffcf33" stroke-linecap="round" stroke-width="'+Math.min(3+v*3,20)+'"/>'}).join('');
+    art='<ellipse cx="'+cx+'" cy="'+cy+'" rx="'+rx*.8+'" ry="'+ry*.7+'" fill="#fff"/>'+Object.entries(pr).map(([z,v])=>{const[a,b]=z.split('-').map(i=>at(pos[i],.71)),q=j=>[cx,cy][j]*.4+(a[j]+b[j])*.3;return '<path d="M'+a+'Q'+q(0)+' '+q(1)+' '+b+'" fill="none" stroke="var(--web)" stroke-linecap="round" stroke-width="'+Math.min(3+v*3,20)+'"/>'}).join('');
     if(c in pos){const a=2*Math.PI*pos[c]/n-Math.PI/2,s=at(pos[c],1),d=Math.hypot(s[0]-cx,s[1]-cy),r=1-(f*.7+(Math.sin(a)<-.3?34:6))/d,e=t=>(cx+bx*.94*Math.cos(t))+' '+(cy+by*.94*Math.sin(t));
       art+='<path d="M'+e(a-.3)+'L'+(cx+(s[0]-cx)*r)+' '+(cy+(s[1]-cy)*r)+'L'+e(a+.3)+'Z" fill="'+col(c)+'"/>'}
     art+='<ellipse cx="'+cx+'" cy="'+cy+'" rx="'+bx+'" ry="'+by+'" fill="'+(S.cur?col(c):'#fff')+'"/>'}
