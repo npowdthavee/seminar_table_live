@@ -11,6 +11,10 @@ Students join with a class code and a name, then tap in and out as they speak. T
 
 Never put the password in this repository. After setup, each change saved to the connected branch goes live automatically.
 
+## Prepare questions
+
+The Prepare questions button on the start page, or `/prepare`, asks for `HOST_PASSWORD`. Save a title and its questions there before class, one question on each line. Open the room from the same page when class starts, and the questions appear beside the table. Tap a question to highlight it. Prepared seminars stay until you delete them, so one can be opened for several classes, and editing one doesn't change rooms already open. Students' phones don't show the questions.
+
 ## Good points
 
 The instructor's screen has a Good point button for the person speaking and the one who spoke before. Each turn can be marked once, and tapping again removes the mark. The totals appear only in the results you copy or download.
