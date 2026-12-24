@@ -9,6 +9,8 @@ const json = (o, status = 200) => Response.json(o, { status, headers: { "cache-c
 const secret = () => crypto.randomUUID().replaceAll("-", "");
 const newCode = () => [...crypto.getRandomValues(new Uint8Array(5))].map((b) => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[b % 31]).join("");
 const text = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+// Questions arrive as one block of text, one per line. Numbers and bullets pasted with them are dropped, as the page adds its own.
+const lines = (s) => String(s ?? "").split(/[\r\n]+/).map((q) => text(q, 1e4).replace(/^(\d{1,2}[.)]|[•·*–-])\s+/, "")).filter(Boolean);
 const bad = (status, error) => ({ status, error });
 
 // A finished turn is [person, start time, seconds, 1 if the instructor marked it as a good point].
@@ -28,9 +30,9 @@ export class Room extends DurableObject {
     for (const w of this.ctx.getWebSockets()) w.close(4404, "expired");
     this.r = null; await this.ctx.storage.deleteAll();
   }
-  async open(title) {
+  async open(title, qs = []) {
     if (this.r) return null;
-    this.r = { title, host: secret(), people: [], log: [], cur: null, line: [], ended: false, opened: Date.now() };
+    this.r = { title, qs, ask: null, host: secret(), people: [], log: [], cur: null, line: [], ended: false, opened: Date.now() };
     await this.ctx.storage.put("room", this.r);
     await this.ctx.storage.setAlarm(Date.now() + KEEP_DAYS * 864e5);
     return { key: this.r.host };
@@ -42,6 +44,12 @@ export class Room extends DurableObject {
   async remember(code) { await this.ctx.storage.put("code:" + code, 1); }
   async forget(codes) { for (const c of codes) await this.ctx.storage.delete("code:" + c); }
   async codes() { return [...(await this.ctx.storage.list({ prefix: "code:" })).keys()].map((k) => k.slice(5)); }
+
+  // The same object keeps the seminars prepared in advance, until the instructor deletes them. One can be opened for several classes.
+  async prepare(id, o) { await this.ctx.storage.put("prep:" + id, o); }
+  async unprepare(id) { await this.ctx.storage.delete("prep:" + id); }
+  async prepared(id) { return (await this.ctx.storage.get("prep:" + id)) ?? null; }
+  async plans() { return [...(await this.ctx.storage.list({ prefix: "prep:" }))].map(([k, o]) => ({ id: k.slice(5), ...o })).sort((a, b) => b.at - a.at); }
 
   async peek() { return this.r ? { title: this.r.title } : bad(404, "There is no seminar with that code"); }
   async join(name) {
@@ -67,7 +75,7 @@ export class Room extends DurableObject {
   view(w) {
     const r = this.r, o = { now: Date.now(), title: r.title, cur: r.cur && { p: r.cur.p, at: r.cur.at }, line: r.line, ended: r.ended,
       people: r.people.map((p) => w.host ? { n: p.n, x: !!p.x, free: !p.k } : { n: p.n }) };
-    if (w.host) { o.log = r.log; o.cur = r.cur; o.opened = r.opened; } // only the instructor sees good points
+    if (w.host) { o.log = r.log; o.cur = r.cur; o.opened = r.opened; o.qs = r.qs ?? []; o.ask = r.ask ?? null; } // only the instructor's screen gets good points and questions
     else { const m = r.log.filter((g) => g[0] === w.i); o.me = w.i; o.my = { t: m.length, d: m.reduce((a, g) => a + g[2], 0) }; }
     return o;
   }
@@ -111,6 +119,7 @@ export class Room extends DurableObject {
       const g = r.log.findLast((g) => g[1] === i);
       if (r.cur?.at === i) r.cur.g = !r.cur.g; else if (g) g[3] = g[3] ? 0 : 1; else return "That turn is no longer in the record";
     }
+    else if (a === "ask") { if (!r.qs?.[i]) return "That question is not on the list"; r.ask = r.ask === i ? null : i; }
     else if (a === "undo") { if (r.cur) r.cur = null; else r.log.pop(); }
     else if (a === "end") { stop(r); r.line = []; r.ended = true; }
     else if (a === "reopen") r.ended = false;
@@ -137,14 +146,27 @@ export default {
       const c = text(b.code, 5).toUpperCase(), f = pathname.slice(5);
       if (f === "new") {
         if (env.HOST_PASSWORD && b.pass !== env.HOST_PASSWORD) return json({ error: b.pass ? "That password is not right" : "Enter the instructor password" }, 401);
-        const title = text(b.title, 120);
+        const plan = b.plan && env.HOST_PASSWORD ? await room("past").prepared(String(b.plan)) : null;
+        if (b.plan && !plan) return json({ error: "That seminar is no longer saved" }, 404);
+        const title = plan?.title ?? text(b.title, 120);
         if (!title) return json({ error: "Add a title" }, 400);
-        for (;;) { const code = newCode(), o = await room(code).open(title); if (o) { await room("past").remember(code); return json({ code, key: o.key }); } }
+        for (;;) { const code = newCode(), o = await room(code).open(title, plan?.qs); if (o) { await room("past").remember(code); return json({ code, key: o.key }); } }
       }
-      if (f === "past" || f === "results" || f === "delete") {
+      if (["past", "results", "delete", "plans", "prepare", "unprepare"].includes(f)) {
         // These show every class at once, so unlike opening a room they stay shut until a password is set.
-        if (!env.HOST_PASSWORD) return json({ error: "Add HOST_PASSWORD in Cloudflare to use past classes" }, 403);
+        if (!env.HOST_PASSWORD) return json({ error: "Add HOST_PASSWORD in Cloudflare to use this page" }, 403);
         if (b.pass !== env.HOST_PASSWORD) return json({ error: "That password is not right" }, 401);
+        if (f === "prepare") {
+          const title = text(b.title, 120), qs = lines(b.qs);
+          if (!title) return json({ error: "Add a title" }, 400);
+          if (!qs.length) return json({ error: "Add at least one question" }, 400);
+          if (qs.length > 20) return json({ error: "That is " + qs.length + " questions. The most is 20, one on each line." }, 400);
+          const long = qs.findIndex((q) => q.length > 400);
+          if (long >= 0) return json({ error: "Question " + (long + 1) + " is too long to show. Keep each one under 400 characters." }, 400);
+          await room("past").prepare(/^[0-9a-f]{32}$/.test(b.id) ? b.id : secret(), { title, qs, at: Date.now() });
+        }
+        if (f === "unprepare") await room("past").unprepare(String(b.id));
+        if (["plans", "prepare", "unprepare"].includes(f)) return json({ plans: await room("past").plans() });
         if (f === "past") {
           const codes = await room("past").codes(), all = await Promise.all(codes.map(async (code) => ({ code, ...(await room(code).brief()) })));
           const lost = all.filter((o) => !o.key).map((o) => o.code);
@@ -177,13 +199,13 @@ const PAGE = `<!DOCTYPE html>
 body{margin:0;min-height:100dvh;background:#fff;color:var(--ink);font:400 17px/1.45 Fredoka,system-ui,sans-serif}
 h1,h2{font-weight:600;line-height:1.1;margin:0;overflow-wrap:anywhere}h1{font-size:clamp(28px,5vw,42px)}h2{font-size:26px}p{margin:0}svg{display:block}
 button{font:500 17px/1.2 Fredoka,system-ui,sans-serif;min-height:44px;padding:10px 18px;border-radius:99px;border:0;background:var(--tint);color:inherit;cursor:pointer}button.go{background:var(--sun)}button:disabled{opacity:.5;cursor:default}
-input{font:18px Fredoka,system-ui,sans-serif;width:100%;min-height:52px;margin-top:6px;padding:10px 16px;border:2px solid var(--line);border-radius:16px;background:#fff;color:var(--ink)}
-label{display:block;font-weight:500}:focus-visible{outline:3px solid var(--ink);outline-offset:3px}.soft{color:var(--soft);font-size:16px}.err{color:var(--hot);font-weight:500}.err:empty{display:none}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input,textarea{font:18px Fredoka,system-ui,sans-serif;width:100%;min-height:52px;margin-top:6px;padding:10px 16px;border:2px solid var(--line);border-radius:16px;background:#fff;color:var(--ink)}
+textarea{display:block;min-height:190px;line-height:1.4;resize:vertical}label{display:block;font-weight:500}:focus-visible{outline:3px solid var(--ink);outline-offset:3px}.soft{color:var(--soft);font-size:16px}.err{color:var(--hot);font-weight:500}.err:empty{display:none}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 /* start and join */
 .head{padding:clamp(28px,7vh,72px) 20px 28px;text-align:center;max-width:640px;margin:auto}.head p{margin-top:10px;font-size:19px}.faces{display:flex;justify-content:center;margin-bottom:20px}.faces svg{margin:0 -5px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;max-width:820px;margin:auto;padding:0 16px 40px;align-items:start}.cards.one{max-width:440px}
 .card{background:var(--tint);border-radius:28px;padding:24px;display:grid;gap:16px}.card .plain{background:#fff}
-.past{max-width:820px;margin:auto;padding:0 16px 40px;display:grid;gap:12px}.past .card{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px 20px;padding:18px 24px}.past h2{font-size:22px}.past button,.past a{background:#fff}.past a,a.plain{font-weight:500;line-height:1.2;color:inherit;text-decoration:none;min-height:44px;padding:12px 18px;border-radius:99px;text-align:center}a.plain{background:#fff}@media(max-width:640px){.past .card{grid-template-columns:minmax(0,1fr)}}
+.past{max-width:820px;margin:auto;padding:0 16px 40px;display:grid;gap:12px}.past .card{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px 20px;padding:18px 24px}.past h2{font-size:22px}.past button,.past a{background:#fff}.past button.go{background:var(--sun)}.past a,a.plain{font-weight:500;line-height:1.2;color:inherit;text-decoration:none;min-height:44px;padding:12px 18px;border-radius:99px;text-align:center}a.plain{background:#fff}@media(max-width:640px){.past .card{grid-template-columns:minmax(0,1fr)}}
 /* student */
 .me{min-height:100dvh;display:flex;flex-direction:column;align-items:center;padding:28px 20px max(24px,env(safe-area-inset-bottom));text-align:center;gap:6px;position:relative;overflow:hidden}.me h1{font-size:26px}.me>p{font-size:19px}.me>*{position:relative}
 #tap{flex:1;width:100%;min-height:330px;padding:12px;border-radius:32px;background:none;display:grid;place-content:center;justify-items:center;font-weight:600;font-size:clamp(48px,16vw,66px);line-height:1;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}.me:not(.on) #tap{background:var(--blend);margin:14px 0}.me.wait #tap,.me.done #tap{background:var(--tint)}#tap:disabled{opacity:1}#tap:active svg{transform:scale(.94)}#tap:focus-visible{outline-color:currentColor;outline-offset:-4px}
@@ -204,7 +226,11 @@ label{display:block;font-weight:500}:focus-visible{outline:3px solid var(--ink);
 .ln{display:grid;gap:6px;max-height:34vh;overflow:auto}.ln span{display:flex;gap:12px;align-items:center;font-size:21px;font-weight:500;line-height:1.15}.ln svg,.bar svg{flex:none}
 .gp{background:#fff;overflow-wrap:anywhere}.gp[aria-pressed=true]{background:var(--sun);font-weight:600}
 .bar{display:grid;grid-template-columns:30px minmax(0,1fr) 28% 42px;gap:8px;align-items:center;font-size:16px;line-height:1.15}.bar i{height:14px;border-radius:9px;display:block}.bar span:last-child{text-align:right;font-variant-numeric:tabular-nums}.bar span{overflow-wrap:anywhere}.ppl button{padding:8px 14px;font-size:16px;background:#fff}.ppl>button{background:#fff}
-@media(max-width:860px){.live{grid-template-columns:minmax(0,1fr);padding:14px 16px}.top{padding:16px 16px 0}.top button{padding:10px 14px}}
+/* questions prepared in advance: a column of their own on a wide screen, otherwise above the line with a smaller join box */
+#qs{align-content:start}#qs ol{list-style:none;margin:0;padding:0;display:grid;gap:.2em}#qs button{display:flex;gap:.55em;width:100%;text-align:left;font-size:inherit;line-height:1.25;background:none;border-radius:16px;min-height:0;padding:.4em .5em;overflow-wrap:anywhere}#qs b{font-weight:600;min-width:1.1em;text-align:right;flex:none}.asked button{color:var(--soft)}#qs button[aria-pressed=true]{background:var(--sun);color:var(--ink)}
+.live.q{grid-template-columns:minmax(340px,430px) minmax(0,1fr) 312px}
+@media(max-width:1499px){.live.q{grid-template:"t q" auto "t s" 1fr/minmax(0,1fr) minmax(312px,33vw);row-gap:12px}.q .side:not(#st){gap:12px}.q #qs{padding:14px 14px 12px;gap:4px}.q #qs h2{font-size:22px;padding-left:8px}#qs button{padding:.26em .5em}.q #nx{padding:14px 18px}.q #tb{grid-area:t}.q #qs{grid-area:q}.q .side:not(#st){grid-area:s}.q #jn{grid-template-columns:88px minmax(0,1fr);gap:4px 16px;padding:14px 18px;text-align:left;justify-items:start;align-items:center}.q #jn h2{font-size:18px;align-self:end}.q #qr{width:88px;grid-row:1/4}.q .code{font-size:36px}.q #url{font-size:13px;align-self:start}}
+@media(max-width:860px){.live.q{grid-template:"t" "q" "s"/minmax(0,1fr)}.live{grid-template-columns:minmax(0,1fr);padding:14px 16px}.top{padding:16px 16px 0}.top button{padding:10px 14px}}
 @media(prefers-reduced-motion:reduce){.on .ring{animation:none}#tap svg{transition:none}}
 </style></head><body><main id="app"></main>
 <script>
@@ -241,7 +267,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)ping()});a
 function act(a,i){if(ws?.readyState===1){msg='';ws.send(JSON.stringify({act:a,i}))}else{msg='Not connected yet. Try again in a moment.';draw()}}
 const gone=m=>{app.innerHTML='<div class="head"><h1>'+E(m)+'</h1></div><div class="cards one"><button class="go" onclick="location.href=\\'/\\'">Go to the start page</button></div>'};
 
-function home(){app.innerHTML='<div class="head">'+faces+'<h1>Seminar Table</h1><p>Tap in when you speak. Tap out when you finish.</p></div><div class="cards"><form class="card" id="j"><h2>Join a seminar</h2><label>Class code<input id="c" required maxlength="5" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase"></label><button class="go">Continue</button></form><form class="card" id="n"><h2>Run a seminar</h2><label>Seminar title<input id="t" required maxlength="120"></label><label id="pl" hidden>Instructor password<input id="p" type="password" autocomplete="current-password"></label><button class="plain">Open the room</button><a class="plain" href="/past">Past classes</a><p class="err" id="er" role="alert"></p></form></div>';
+function home(){app.innerHTML='<div class="head">'+faces+'<h1>Seminar Table</h1><p>Tap in when you speak. Tap out when you finish.</p></div><div class="cards"><form class="card" id="j"><h2>Join a seminar</h2><label>Class code<input id="c" required maxlength="5" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase"></label><button class="go">Continue</button></form><form class="card" id="n"><h2>Run a seminar</h2><label>Seminar title<input id="t" required maxlength="120"></label><label id="pl" hidden>Instructor password<input id="p" type="password" autocomplete="current-password"></label><button class="plain">Open the room</button><a class="plain" href="/prepare">Prepare questions</a><a class="plain" href="/past">Past classes</a><p class="err" id="er" role="alert"></p></form></div>';
   $('#j').onsubmit=e=>{e.preventDefault();location.href='/'+encodeURIComponent($('#c').value.trim().toUpperCase())};
   $('#n').onsubmit=async e=>{e.preventDefault();try{const r=await api('new',{title:$('#t').value,pass:$('#p').value});set('h-'+r.code,r.key);location.href='/'+r.code+'/host'}catch(x){if(x.status===401)$('#pl').hidden=false;$('#er').textContent=x.message}}}
 // Every class the instructor has opened. The password stays in this page only and is asked for again next time.
@@ -252,6 +278,19 @@ function list(all,pass){const many=(n,w)=>n+' '+w+(n===1?'':'s'),when=t=>new Dat
   $('.past').onclick=async e=>{const b=e.target.closest('[data-d]');if(!b)return;const o=all[b.dataset.k];$('#er').textContent='';
     if(b.dataset.d==='del'&&!b.dataset.sure){b.dataset.sure=1;b.textContent='Delete for good?';setTimeout(()=>{delete b.dataset.sure;b.textContent='Delete'},5000);return}
     b.disabled=true;try{if(b.dataset.d==='csv')download(await api('results',{pass,code:o.code}),o.code,o.opened);else{await api('delete',{pass,code:o.code});set('h-'+o.code,null);b.closest('.card').remove()}}catch(x){$('#er').textContent=x.message}b.disabled=false}}
+// Seminars prepared before class. Opening one starts a new room with its questions beside the table.
+function prepare(){app.innerHTML='<div class="head"><h1>Prepare questions</h1><p>Write the questions for a seminar now, then open it here when class starts.</p></div><div class="cards one"><form class="card" id="f"><label>Instructor password<input id="p" type="password" required autocomplete="current-password" autofocus></label><button class="go">Continue</button><p class="err" id="er" role="alert"></p></form></div>';
+  $('#f').onsubmit=async e=>{e.preventDefault();const pass=$('#p').value;try{plans((await api('plans',{pass})).plans,pass)}catch(x){$('#er').textContent=x.message}}}
+function plans(all,pass,edit){
+  app.innerHTML='<div class="head"><h1>Prepare questions</h1><p>Open a saved seminar when class starts. You can open the same one for several classes.</p></div><div class="past"><form class="card" id="f" style="grid-template-columns:minmax(0,1fr)"><h2>'+(edit?'Edit seminar':'New seminar')+'</h2><label>Seminar title<input id="t" required maxlength="120"></label><label>Questions, one on each line<textarea id="q" required></textarea></label><div class="row"><button class="go">Save</button>'+(edit?'<button type="button" id="no">Cancel</button>':'')+'</div><p class="err" id="er" role="alert"></p></form>'+all.map((o,k)=>'<div class="card"><div><h2>'+E(o.title)+'</h2><span class="soft">'+o.qs.length+(o.qs.length===1?' question':' questions')+'</span></div><div class="row"><button class="go" data-k="'+k+'" data-d="open">Open the room</button><button data-k="'+k+'" data-d="edit">Edit</button><button data-k="'+k+'" data-d="del">Delete</button></div></div>').join('')+'</div>';
+  if(edit){$('#t').value=edit.title;$('#q').value=edit.qs.join('\\n');$('#no').onclick=()=>plans(all,pass);scrollTo(0,0)}
+  $('#f').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('.go');b.disabled=true;try{plans((await api('prepare',{pass,id:edit?.id,title:$('#t').value,qs:$('#q').value})).plans,pass)}catch(x){$('#er').textContent=x.message;b.disabled=false}};
+  const was=$('#t').value+$('#q').value;
+  $('.past').onclick=async e=>{const b=e.target.closest('[data-d]');if(!b)return;const o=all[b.dataset.k],d=b.dataset.d,er=$('#er');er.textContent='';
+    if(d!=='del'&&$('#t').value+$('#q').value!==was){er.textContent='Save or clear what you have typed first.';er.scrollIntoView({block:'center'});return}
+    if(d==='edit'){plans(all,pass,o);return}
+    if(d==='del'&&!b.dataset.sure){b.dataset.sure=1;b.textContent='Delete for good?';setTimeout(()=>{delete b.dataset.sure;b.textContent='Delete'},5000);return}
+    b.disabled=true;try{if(d==='open'){const r=await api('new',{pass,plan:o.id});set('h-'+r.code,r.key);location.href='/'+r.code+'/host'}else{await api('unprepare',{pass,id:o.id});all=all.filter(p=>p!==o);if(edit===o||$('#t').value+$('#q').value===was)plans(all,pass,edit===o?null:edit);else b.closest('.card').hidden=true}}catch(x){er.textContent=x.message;b.disabled=false}}}
 async function join(){let r;try{r=await api('peek',{code})}catch(e){gone(e.message);return}
   app.innerHTML='<div class="head">'+faces+'<h1>'+E(r.title)+'</h1><p>Your class will see your name. How long and how often you speak, and good points your instructor marks, are recorded for your instructor and kept for up to a year.</p></div><div class="cards one"><form class="card" id="j"><label>Your name<input id="nm" required maxlength="40" autocomplete="name" autofocus></label><button class="go">Join the table</button><p class="err" id="er" role="alert"></p></form></div>';
   $('#j').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const r=await api('join',{code,name:$('#nm').value});key=r.key;set('s-'+code,key);S=null;poll()}catch(x){$('#er').textContent=x.message;b.disabled=false}}}
@@ -286,7 +325,7 @@ function stroll(now){requestAnimationFrame(stroll);const dt=Math.min(.05,(now-th
     if(d<=m){dx=q.x;dy=q.y;dang=q.a;plan.shift()}else{dx+=(q.x-dx)/d*m;dy+=(q.y-dy)/d*m}}
   if(pup.dataset.pose!==pose)pup.dataset.pose=pose;pup.style.setProperty('--w',walk.w+'px');pup.style.transform='translate('+dx+'px,'+dy+'px) scaleX('+(pose==='sit'?1:flip)+')'}
 if(host){pup.innerHTML=DOGS;requestAnimationFrame(stroll)}
-function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti"></h1><div class="row"><button id="b-st"></button><button id="b-un">Undo last turn</button><button id="b-csv">Copy results</button><button id="b-dl">Download CSV</button><button class="go" id="b-end"></button></div></div><div class="live"><div><p class="err" id="ms" role="status"></p><div id="room" class="room"></div></div><div class="side"><div class="box" id="jn"><h2>Join here</h2><div id="qr"></div><span class="code"></span><span class="soft" id="url"></span></div><div class="box" id="nx"></div><div id="st" class="side"></div></div></div>';
+function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti"></h1><div class="row"><button id="b-st"></button><button id="b-un">Undo last turn</button><button id="b-csv">Copy results</button><button id="b-dl">Download CSV</button><button class="go" id="b-end"></button></div></div><div class="live"><div class="box" id="qs" hidden></div><div id="tb"><p class="err" id="ms" role="status"></p><div id="room" class="room"></div></div><div class="side"><div class="box" id="jn"><h2>Join here</h2><div id="qr"></div><span class="code"></span><span class="soft" id="url"></span></div><div class="box" id="nx"></div><div id="st" class="side"></div></div></div>';
     $('.code').textContent=code;$('#url').textContent=location.host+'/'+code;
     const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';s.onload=()=>{const q=qrcode(0,'M');q.addData(location.origin+'/'+code);q.make();$('#qr').innerHTML=q.createSvgTag({cellSize:4,margin:0,scalable:true})};s.onerror=()=>$('#qr').hidden=true;document.head.append(s);
     $('#b-st').onclick=()=>{stats=!stats;draw()};$('#b-un').onclick=()=>act('undo');$('#b-end').onclick=()=>act(S.ended?'reopen':'end');
@@ -297,6 +336,7 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
   const all=S.people.map((p,i)=>i).filter(i=>!S.people[i].x),n=all.length,su=sums(),R=$('#room');
   $('#ti').textContent=S.title;$('#b-st').textContent=stats?'Hide talk time':'Show talk time';$('#b-un').disabled=!S.cur&&!S.log.length;$('#b-end').textContent=S.ended?'Reopen':'Finish';
   $('#ms').textContent=lost>1?'Connection lost. Trying again.':msg;
+  questions();
   // Seats sit on an ellipse sized to the room. Faces shrink as the class grows, then the room becomes a grid.
   R.className='room';const W=R.clientWidth,H=R.clientHeight,cx=W/2,cy=H/2,ry=cy-78,rx=Math.min(cx-72,ry*1.8),f=Math.floor(Math.min(88,n>3?ry*Math.sin(2*Math.PI/n)-27:88)),grid=W<640||n>22||f<34;
   const at=(k,m)=>{const a=2*Math.PI*k/n-Math.PI/2;return[cx+rx*m*Math.cos(a),cy+ry*m*Math.sin(a)]},pos=Object.fromEntries(all.map((i,k)=>[i,k])),c=S.cur?.p,bx=rx*.5,by=ry*.46;
@@ -314,12 +354,16 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
   $('#nx').innerHTML='<h2>In line</h2>'+(S.line.length?'<div class="ln">'+S.line.map((i,k)=>'<span>'+(k+1)+face(i,40)+E(S.people[i].n)+'</span>').join('')+'</div>':'<span class="soft">Nobody is waiting.</span>')+(S.cur?'<button class="go" data-a="out" data-i="'+S.cur.p+'">End this turn</button>':'')+good();
   const quiet=all.filter(i=>!su[i].t&&S.cur?.p!==i),G=gini(all.map(i=>su[i].d)),mx=Math.max(1,...su.map(s=>s.d));
   $('#st').innerHTML=!stats?'':'<div class="box"><h2>'+(n-quiet.length)+' of '+n+' have spoken</h2><span>Talk-time Gini '+(G===null?'not available yet':G.toFixed(2)+', where 0 is even')+'</span>'+(quiet.length?'<span><b>Not heard yet.</b> '+E(quiet.map(i=>S.people[i].n).join(', '))+'</span>':'')+'</div><div class="box" style="gap:4px"><h2 style="margin-bottom:6px">Talk time</h2>'+[...all].sort((a,b)=>su[b].d-su[a].d).map(i=>'<div class="bar">'+face(i,30)+'<span>'+E(S.people[i].n)+'</span><div><i style="width:'+su[i].d/mx*100+'%;background:'+col(i)+'"></i></div><span>'+clock(su[i].d)+'</span></div>').join('')+'</div><div class="box ppl"><h2>Manage people</h2><span class="soft">Use Let back in if someone changes phone or clears their browser. They then rejoin with the same name.</span>'+all.map(i=>'<div><div>'+E(S.people[i].n)+'</div><div class="row" style="gap:6px"><button data-a="free" data-i="'+i+'" '+(S.people[i].free?'disabled':'')+'>'+(S.people[i].free?'Waiting for them':'Let back in')+'</button><button data-a="hide" data-i="'+i+'">Remove</button></div></div>').join('')+'<button data-a="link">Copy instructor link</button></div>';tick()}
+// Tapping a question marks it as the one being discussed, and tapping it again clears that. The type is as large as fits beside the table.
+function questions(){const Q=$('#qs'),qs=S.qs||[],on=qs.length>0;Q.hidden=!on;$('.live').classList.toggle('q',on);if(!on)return;
+  Q.innerHTML='<h2>Questions</h2><ol'+(S.ask===null?'':' class="asked"')+'>'+qs.map((q,k)=>'<li><button data-a="ask" data-i="'+k+'" aria-pressed="'+(S.ask===k)+'"><b>'+(k+1)+'</b><span>'+E(q)+'</span></button></li>').join('')+'</ol>';
+  const wide=innerWidth>1499,most=Math.max(260,(innerHeight-112)*(wide?1:.6));let z=wide?32:28;do Q.style.fontSize=z+'px';while(Q.offsetHeight>most&&--z>=17)}
 const table=(d,s=S)=>{const su=sums(s),q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\\-@\\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\\t\\n]/g,' ')};return[['Student','Turns','Seconds','Good points'],...s.people.map((p,i)=>[p.n,su[i].t,su[i].d,su[i].g]).filter((r,i)=>!s.people[i].x||r[1])].map(r=>r.map(q).join(d)).join('\\r\\n')};
 // The file is named after the class's date and title, so several classes on one day stay apart.
 function download(s,c,at){const t=at?new Date(at):null,day=t?[t.getFullYear(),t.getMonth()+1,t.getDate()].map(n=>String(n).padStart(2,'0')).join('-')+' ':'',a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob(['\\ufeff'+table(',',s)],{type:'text/csv'}));a.download=day+s.title.replace(/[^\\p{L}\\p{N} _-]+/gu,' ').replace(/ +/g,' ').trim()+' '+c+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 function tick(){const c=$('#clk');if(c&&S?.cur)c.textContent=clock((Date.now()+off-S.cur.at)/1000)}setInterval(tick,500);
-if(!code)home();else if(code==='PAST')past();else if(host){key?poll():gone('This device cannot run that seminar')}else key?poll():join();
+if(!code)home();else if(code==='PAST')past();else if(code==='PREPARE')prepare();else if(host){key?poll():gone('This device cannot run that seminar')}else key?poll():join();
 }
 </script></body></html>
 `;
