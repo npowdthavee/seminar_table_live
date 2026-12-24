@@ -11,9 +11,13 @@ Students join with a class code and a name, then tap in and out as they speak. T
 
 Never put the password in this repository. After setup, each change saved to the connected branch goes live automatically.
 
+## Good points
+
+The instructor's screen has a Good point button for the person speaking and the one who spoke before. Each turn can be marked once, and tapping again removes the mark. The totals appear only in the results you copy or download.
+
 ## Student data
 
-Names and talk times are stored in the room's own database on Cloudflare. Each room deletes itself seven days after it is opened. Change `KEEP_DAYS` at the top of `src/index.js` for a different period. Download the CSV before then.
+Names, talk times and good points are stored in the room's own database on Cloudflare. Each room deletes itself seven days after it is opened. Change `KEEP_DAYS` at the top of `src/index.js` for a different period. Download the CSV before then.
 
 ## Files
 

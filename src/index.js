@@ -11,7 +11,8 @@ const newCode = () => [...crypto.getRandomValues(new Uint8Array(5))].map((b) => 
 const text = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const bad = (status, error) => ({ status, error });
 
-const stop = (r) => { if (r.cur) { r.log.push([r.cur.p, r.cur.at, Math.max(1, Math.round((Date.now() - r.cur.at) / 1000))]); r.cur = null; } };
+// A finished turn is [person, start time, seconds, 1 if the instructor marked it as a good point].
+const stop = (r) => { if (r.cur) { r.log.push([r.cur.p, r.cur.at, Math.max(1, Math.round((Date.now() - r.cur.at) / 1000)), r.cur.g ? 1 : 0]); r.cur = null; } };
 const start = (r, p) => { r.line = r.line.filter((q) => q !== p); r.cur = { p, at: Date.now() }; };
 const next = (r) => { stop(r); if (r.line.length) start(r, r.line[0]); };
 
@@ -55,9 +56,9 @@ export class Room extends DurableObject {
     return i < 0 ? null : { host: false, i };
   }
   view(w) {
-    const r = this.r, o = { now: Date.now(), title: r.title, cur: r.cur, line: r.line, ended: r.ended,
+    const r = this.r, o = { now: Date.now(), title: r.title, cur: r.cur && { p: r.cur.p, at: r.cur.at }, line: r.line, ended: r.ended,
       people: r.people.map((p) => w.host ? { n: p.n, x: !!p.x, free: !p.k } : { n: p.n }) };
-    if (w.host) o.log = r.log;
+    if (w.host) { o.log = r.log; o.cur = r.cur; } // only the instructor sees good points
     else { const m = r.log.filter((g) => g[0] === w.i); o.me = w.i; o.my = { t: m.length, d: m.reduce((a, g) => a + g[2], 0) }; }
     return o;
   }
@@ -97,6 +98,10 @@ export class Room extends DurableObject {
     if (a === "in") { if (r.cur?.p === i || r.line.includes(i)) return; r.cur ? r.line.push(i) : start(r, i); }
     else if (a === "out") { if (r.cur?.p === i) next(r); else r.line = r.line.filter((q) => q !== i); }
     else if (a === "now") { stop(r); start(r, i); }
+    else if (a === "good") { // i is the turn's start time, so a late tap can't land on the next speaker
+      const g = r.log.findLast((g) => g[1] === i);
+      if (r.cur?.at === i) r.cur.g = !r.cur.g; else if (g) g[3] = g[3] ? 0 : 1; else return "That turn is no longer in the record";
+    }
     else if (a === "undo") { if (r.cur) r.cur = null; else r.log.pop(); }
     else if (a === "end") { stop(r); r.line = []; r.ended = true; }
     else if (a === "reopen") r.ended = false;
@@ -169,6 +174,7 @@ label{display:block;font-weight:500}:focus-visible{outline:3px solid var(--ink);
 .room.grid{height:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:18px 8px}.grid>svg{display:none}.grid .mid{position:static;transform:none;grid-column:1/-1;border-radius:32px;padding:26px 20px;background:#fff}.grid .seat{position:relative;margin:0;width:auto;align-self:start;font-size:17px}
 .side{display:grid;gap:18px}.box{background:#fff;border-radius:28px;padding:20px 22px;display:grid;gap:10px}#jn{text-align:center;justify-items:center}#qr{width:min(200px,25vh)}#qr svg{width:100%;height:auto}.code{font-weight:700;font-size:56px;line-height:1;letter-spacing:.05em}#url{font-size:15px;overflow-wrap:anywhere}
 .ln{display:grid;gap:6px;max-height:34vh;overflow:auto}.ln span{display:flex;gap:12px;align-items:center;font-size:21px;font-weight:500;line-height:1.15}.ln svg,.bar svg{flex:none}
+.gp{background:var(--tint);overflow-wrap:anywhere}.gp[aria-pressed=true]{background:var(--sun);font-weight:600}
 .bar{display:grid;grid-template-columns:30px minmax(0,1fr) 28% 42px;gap:8px;align-items:center;font-size:16px;line-height:1.15}.bar i{height:14px;border-radius:9px;display:block}.bar span:last-child{text-align:right;font-variant-numeric:tabular-nums}.bar span{overflow-wrap:anywhere}.ppl button{padding:8px 14px;font-size:16px;background:var(--tint)}
 @media(max-width:860px){.live{grid-template-columns:minmax(0,1fr);padding:14px 16px}.top{padding:16px 16px 0}.top button{padding:10px 14px}}
 @media(prefers-reduced-motion:reduce){.on .ring{animation:none}#tap svg{transition:none}}
@@ -208,7 +214,7 @@ function home(){app.innerHTML='<div class="head">'+faces+'<h1>Seminar Table</h1>
   $('#j').onsubmit=e=>{e.preventDefault();location.href='/'+encodeURIComponent($('#c').value.trim().toUpperCase())};
   $('#n').onsubmit=async e=>{e.preventDefault();try{const r=await api('new',{title:$('#t').value,pass:$('#p').value});set('h-'+r.code,r.key);location.href='/'+r.code+'/host'}catch(x){if(x.status===401)$('#pl').hidden=false;$('#er').textContent=x.message}}}
 async function join(){let r;try{r=await api('peek',{code})}catch(e){gone(e.message);return}
-  app.innerHTML='<div class="head">'+faces+'<h1>'+E(r.title)+'</h1><p>Your class will see your name. How long and how often you speak is recorded for your instructor.</p></div><div class="cards one"><form class="card" id="j"><label>Your name<input id="nm" required maxlength="40" autocomplete="name" autofocus></label><button class="go">Join the table</button><p class="err" id="er" role="alert"></p></form></div>';
+  app.innerHTML='<div class="head">'+faces+'<h1>'+E(r.title)+'</h1><p>Your class will see your name. How long and how often you speak, and good points your instructor marks, are recorded for your instructor.</p></div><div class="cards one"><form class="card" id="j"><label>Your name<input id="nm" required maxlength="40" autocomplete="name" autofocus></label><button class="go">Join the table</button><p class="err" id="er" role="alert"></p></form></div>';
   $('#j').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const r=await api('join',{code,name:$('#nm').value});key=r.key;set('s-'+code,key);S=null;poll()}catch(x){$('#er').textContent=x.message;b.disabled=false}}}
 
 function draw(){if(!S)return;host?drawHost():drawMe()}
@@ -219,7 +225,9 @@ function drawMe(){const on=S.cur?.p===S.me,q=S.line.indexOf(S.me);
   t.innerHTML=face(S.me,200,on)+(S.ended?'Finished':on?'<time id="clk"></time><span class="out">Tap out</span>':q>=0?(q?'In line':'You are next')+'<small>'+(q?q+' ahead of you. ':'')+'Tap to leave the line</small>':S.cur?'Tap in<small>Joins the line to speak</small>':'Tap in<small>Starts your turn</small>');
   $('#mine').textContent=S.people[S.me].n+', '+(S.my.t===1?'1 turn':S.my.t+' turns')+', '+clock(S.my.d);
   $('#ms').textContent=lost>1?'Connection lost. Trying again.':msg;tick()}
-function sums(){const o=S.people.map(()=>({t:0,d:0}));for(const[p,,d]of S.log){o[p].t++;o[p].d+=d}return o}
+function sums(){const o=S.people.map(()=>({t:0,d:0,g:0}));for(const[p,,d,g]of S.log){o[p].t++;o[p].d+=d;if(g)o[p].g++}return o}
+// Buttons for the person speaking and the one before, since the next in line starts straight away. No totals here, as this screen is projected.
+const good=()=>{const l=S.log[S.log.length-1],b=(p,at,g)=>'<button class="gp" data-a="good" data-i="'+at+'" aria-pressed="'+!!g+'">'+(g?'✓ ':'')+'Good point, '+E(S.people[p].n)+'</button>';return(S.cur?b(S.cur.p,S.cur.at,S.cur.g):'')+(l?b(l[0],l[1],l[3]):'')};
 const gini=a=>{const n=a.length,t=a.reduce((x,y)=>x+y,0);if(!n||!t)return null;return[...a].sort((x,y)=>x-y).reduce((x,v,i)=>x+(2*(i+1)-n-1)*v,0)/(n*t)};
 function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti"></h1><div class="row"><button id="b-st"></button><button id="b-un">Undo last turn</button><button id="b-csv">Copy results</button><button id="b-dl">Download CSV</button><button class="go" id="b-end"></button></div></div><div class="live"><div><p class="err" id="ms" role="status"></p><div id="room" class="room"></div></div><div class="side"><div class="box" id="jn"><h2>Join here</h2><div id="qr"></div><span class="code"></span><span class="soft" id="url"></span></div><div class="box" id="nx"></div><div id="st" class="side"></div></div></div>';
     $('.code').textContent=code;$('#url').textContent=location.host+'/'+code;
@@ -244,10 +252,10 @@ function drawHost(){if(!$('#room')){app.innerHTML='<div class="top"><h1 id="ti">
     art+='<ellipse cx="'+cx+'" cy="'+cy+'" rx="'+bx+'" ry="'+by+'" fill="'+(S.cur?col(c):'#fff')+'"/>'}
   const nm=S.cur?S.people[c].n:S.ended?'Seminar finished':!n?'Waiting for people to join':S.log.length?'Who is next?':'Who will start?',fs=grid?'':'width:'+bx*1.6+'px;font-size:'+Math.max(bx*.16,Math.min(bx*.33,bx*2.9/nm.length))+'px;';
   R.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" aria-hidden="true">'+art+'</svg><div class="mid" style="'+fs+(S.cur?'color:'+txt(c)+(grid?';background:'+col(c):''):'')+'">'+E(nm)+(S.cur?'<time id="clk"></time>':'')+'</div>'+all.map((i,k)=>{const q=S.line.indexOf(i),on=c===i,z=grid?64:on?Math.round(f*1.4):f,p=at(k,1);return '<button class="seat'+(on?' talk':'')+'" style="'+(grid?'':'left:'+p[0]+'px;top:'+(p[1]-z/2)+'px')+'" data-a="seat" data-i="'+i+'">'+face(i,z,on,!su[i].t&&!on)+'<span>'+E(S.people[i].n)+'</span>'+(q>=0?'<em style="margin-left:'+z*.22+'px" aria-label="In line, '+(q+1)+'">'+(q+1)+'</em>':'')+'</button>'}).join('');
-  $('#nx').innerHTML='<h2>In line</h2>'+(S.line.length?'<div class="ln">'+S.line.map((i,k)=>'<span>'+(k+1)+face(i,40)+E(S.people[i].n)+'</span>').join('')+'</div>':'<span class="soft">Nobody is waiting.</span>')+(S.cur?'<button class="go" data-a="out" data-i="'+S.cur.p+'">End this turn</button>':'');
+  $('#nx').innerHTML='<h2>In line</h2>'+(S.line.length?'<div class="ln">'+S.line.map((i,k)=>'<span>'+(k+1)+face(i,40)+E(S.people[i].n)+'</span>').join('')+'</div>':'<span class="soft">Nobody is waiting.</span>')+(S.cur?'<button class="go" data-a="out" data-i="'+S.cur.p+'">End this turn</button>':'')+good();
   const quiet=all.filter(i=>!su[i].t&&S.cur?.p!==i),G=gini(all.map(i=>su[i].d)),mx=Math.max(1,...su.map(s=>s.d));
   $('#st').innerHTML=!stats?'':'<div class="box"><h2>'+(n-quiet.length)+' of '+n+' have spoken</h2><span>Talk-time Gini '+(G===null?'not available yet':G.toFixed(2)+', where 0 is even')+'</span>'+(quiet.length?'<span><b>Not heard yet.</b> '+E(quiet.map(i=>S.people[i].n).join(', '))+'</span>':'')+'</div><div class="box" style="gap:4px"><h2 style="margin-bottom:6px">Talk time</h2>'+[...all].sort((a,b)=>su[b].d-su[a].d).map(i=>'<div class="bar">'+face(i,30)+'<span>'+E(S.people[i].n)+'</span><div><i style="width:'+su[i].d/mx*100+'%;background:'+col(i)+'"></i></div><span>'+clock(su[i].d)+'</span></div>').join('')+'</div><div class="box ppl"><h2>Manage people</h2><span class="soft">Use Let back in if someone changes phone or clears their browser. They then rejoin with the same name.</span>'+all.map(i=>'<div><div>'+E(S.people[i].n)+'</div><div class="row" style="gap:6px"><button data-a="free" data-i="'+i+'" '+(S.people[i].free?'disabled':'')+'>'+(S.people[i].free?'Waiting for them':'Let back in')+'</button><button data-a="hide" data-i="'+i+'">Remove</button></div></div>').join('')+'<button data-a="link">Copy instructor link</button></div>';tick()}
-const table=d=>{const su=sums(),q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\\-@\\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\\t\\n]/g,' ')};return[['Student','Turns','Seconds'],...S.people.map((p,i)=>[p.n,su[i].t,su[i].d]).filter((r,i)=>!S.people[i].x||r[1])].map(r=>r.map(q).join(d)).join('\\r\\n')};
+const table=d=>{const su=sums(),q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\\-@\\t]/.test(s))s="'"+s;return d===','?'"'+s.replace(/"/g,'""')+'"':s.replace(/[\\t\\n]/g,' ')};return[['Student','Turns','Seconds','Good points'],...S.people.map((p,i)=>[p.n,su[i].t,su[i].d,su[i].g]).filter((r,i)=>!S.people[i].x||r[1])].map(r=>r.map(q).join(d)).join('\\r\\n')};
 function tick(){const c=$('#clk');if(c&&S?.cur)c.textContent=clock((Date.now()+off-S.cur.at)/1000)}setInterval(tick,500);
 if(!code)home();else if(host){key?poll():gone('This device cannot run that seminar')}else key?poll():join();
 }
